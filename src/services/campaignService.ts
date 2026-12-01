@@ -1,11 +1,17 @@
 import type {
   IAccountRepository,
+  IBlocklistRepository,
   ICampaignRepository,
   IContactRepository,
   IMessageRepository,
   ISystemRepository,
 } from "../repositories/interfaces.js";
-import type { CampaignRecord, SanitizedEmailAccount } from "../types/domain.js";
+import type {
+  CampaignAttachmentData,
+  CampaignRecord,
+  SanitizedEmailAccount,
+} from "../types/domain.js";
+import { normalizePrimaryEmail } from "../utils/email.js";
 import type { AppLogger } from "../utils/logger.js";
 import { NotFoundError, ValidationError } from "../utils/errors.js";
 import { renderEmailTemplate } from "./templateService.js";
@@ -33,6 +39,9 @@ function toClientCampaign(
     min_interval_seconds: c.minIntervalSeconds,
     max_interval_seconds: c.maxIntervalSeconds,
     open_tracking_enabled: c.openTrackingEnabled,
+    attachment_name: c.attachmentName,
+    attachment_mime: c.attachmentMime,
+    attachment_size: c.attachmentSize,
     last_error: c.lastError,
     created_at: c.createdAt.toISOString(),
     updated_at: c.updatedAt.toISOString(),
@@ -47,6 +56,7 @@ export function createCampaignService(
     contacts: IContactRepository;
     accounts: IAccountRepository;
     messages: IMessageRepository;
+    blocklist: IBlocklistRepository;
     system: ISystemRepository;
   },
   schedulerService: SchedulerService,
@@ -188,13 +198,26 @@ export function createCampaignService(
     async addContactsToCampaign(campaignId: number, contactIds: number[]) {
       const campaign = await repos.campaigns.findById(campaignId);
       if (!campaign) throw new NotFoundError("Campaign not found");
-      const added = await repos.campaigns.addContacts(campaign.id, contactIds);
+      const blockedEmails = await repos.blocklist.listBlockedEmails();
+      let blockedSkipped = 0;
+      const eligibleIds: number[] = [];
+      for (const id of contactIds) {
+        const contact = await repos.contacts.findById(id);
+        if (!contact) continue;
+        if (blockedEmails.has(normalizePrimaryEmail(contact.email))) {
+          blockedSkipped += 1;
+          continue;
+        }
+        eligibleIds.push(id);
+      }
+      const added = await repos.campaigns.addContacts(campaign.id, eligibleIds);
       logger?.info("campaigns", "Added contacts to campaign", {
         operation: "add_contacts",
         campaign_id: campaign.id,
         added,
+        blockedSkipped,
       });
-      return { added, campaign: await hydrateCampaign(campaign) };
+      return { added, blockedSkipped, campaign: await hydrateCampaign(campaign) };
     },
 
     async previewCampaignEmail(
@@ -327,11 +350,12 @@ export function createCampaignService(
     async duplicateCampaign(campaignId: number) {
       const src = await repos.campaigns.findById(campaignId);
       if (!src) throw new NotFoundError("Campaign not found");
-      const [accounts, contacts] = await Promise.all([
+      const [accounts, contacts, srcAttachment] = await Promise.all([
         repos.campaigns.getAccounts(src.id),
         repos.campaigns.getContactsWithMessages(src.id),
+        repos.campaigns.getAttachment(src.id),
       ]);
-      return this.createCampaign({
+      const duplicated = await this.createCampaign({
         name: `${src.name} (Copy)`,
         description: src.description,
         subject_template: src.subjectTemplate,
@@ -348,6 +372,47 @@ export function createCampaignService(
         account_ids: accounts.map((a) => a.id),
         contact_ids: contacts.map((c) => c.id),
       });
+      if (srcAttachment) {
+        await repos.campaigns.setAttachment(duplicated.id, srcAttachment);
+        return (await this.getCampaignById(duplicated.id))!;
+      }
+      return duplicated;
+    },
+
+    async setCampaignAttachment(
+      campaignId: number,
+      attachment: CampaignAttachmentData,
+    ) {
+      const existing = await repos.campaigns.findById(campaignId);
+      if (!existing) throw new NotFoundError("Campaign not found");
+      const updated = await repos.campaigns.setAttachment(
+        campaignId,
+        attachment,
+      );
+      logger?.info("campaigns", "Attached PDF resume to campaign", {
+        operation: "set_attachment",
+        campaign_id: campaignId,
+        filename: attachment.filename,
+        size: attachment.data.length,
+      });
+      return hydrateCampaign(updated);
+    },
+
+    async removeCampaignAttachment(campaignId: number) {
+      const existing = await repos.campaigns.findById(campaignId);
+      if (!existing) throw new NotFoundError("Campaign not found");
+      const updated = await repos.campaigns.clearAttachment(campaignId);
+      logger?.info("campaigns", "Removed PDF resume from campaign", {
+        operation: "remove_attachment",
+        campaign_id: campaignId,
+      });
+      return hydrateCampaign(updated);
+    },
+
+    async getCampaignAttachment(campaignId: number) {
+      const existing = await repos.campaigns.findById(campaignId);
+      if (!existing) throw new NotFoundError("Campaign not found");
+      return repos.campaigns.getAttachment(campaignId);
     },
 
     async deleteCampaign(campaignId: number) {

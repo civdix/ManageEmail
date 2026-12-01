@@ -1,4 +1,6 @@
 import type {
+  BlockedContactRecord,
+  CampaignAttachmentData,
   CampaignContactRecord,
   CampaignRecord,
   ContactRecord,
@@ -9,6 +11,7 @@ import type {
   SystemLogRecord,
 } from "../types/domain.js";
 import { assertEmailTransition } from "../models/emailStateMachine.js";
+import { normalizePrimaryEmail } from "../utils/email.js";
 import { NotFoundError } from "../utils/errors.js";
 import type {
   CampaignContactDetailRow,
@@ -16,6 +19,7 @@ import type {
   ContactListRow,
   DueJobCandidate,
   IAccountRepository,
+  IBlocklistRepository,
   ICampaignRepository,
   IContactRepository,
   IMessageRepository,
@@ -34,10 +38,12 @@ export function createInMemoryRepositories(): IRepositoryBundle & {
     contacts: Map<number, ContactRecord>;
     accounts: Map<number, EmailAccountRecord>;
     campaigns: Map<number, CampaignRecord>;
+    campaignAttachments: Map<number, CampaignAttachmentData>;
     campaignAccounts: Array<{ campaignId: number; emailAccountId: number }>;
     campaignContacts: Map<number, CampaignContactRecord>;
     messages: Map<number, EmailMessageRecord>;
     events: EmailEventRecord[];
+    blocklist: Map<number, BlockedContactRecord>;
     settings: Map<string, string>;
     logs: SystemLogRecord[];
   };
@@ -49,10 +55,12 @@ export function createInMemoryRepositories(): IRepositoryBundle & {
     contacts: new Map<number, ContactRecord>(),
     accounts: new Map<number, EmailAccountRecord>(),
     campaigns: new Map<number, CampaignRecord>(),
+    campaignAttachments: new Map<number, CampaignAttachmentData>(),
     campaignAccounts: [] as Array<{ campaignId: number; emailAccountId: number }>,
     campaignContacts: new Map<number, CampaignContactRecord>(),
     messages: new Map<number, EmailMessageRecord>(),
     events: [] as EmailEventRecord[],
+    blocklist: new Map<number, BlockedContactRecord>(),
     settings: new Map<string, string>([["global_kill_switch", "false"]]),
     logs: [] as SystemLogRecord[],
   };
@@ -376,6 +384,9 @@ export function createInMemoryRepositories(): IRepositoryBundle & {
         minIntervalSeconds: input.minIntervalSeconds,
         maxIntervalSeconds: input.maxIntervalSeconds,
         openTrackingEnabled: input.openTrackingEnabled,
+        attachmentName: null,
+        attachmentMime: null,
+        attachmentSize: 0,
         lastError: null,
         createdAt: now,
         updatedAt: now,
@@ -518,8 +529,11 @@ export function createInMemoryRepositories(): IRepositoryBundle & {
     async addContacts(campaignId, contactIds) {
       let added = 0;
       const now = new Date();
+      const blockedEmails = await blocklist.listBlockedEmails();
       for (const contactId of contactIds) {
-        if (!state.contacts.has(contactId)) continue;
+        const c = state.contacts.get(contactId);
+        if (!c) continue;
+        if (blockedEmails.has(normalizePrimaryEmail(c.email))) continue;
         const dup = Array.from(state.campaignContacts.values()).find(
           (cc) => cc.campaignId === campaignId && cc.contactId === contactId,
         );
@@ -688,6 +702,37 @@ export function createInMemoryRepositories(): IRepositoryBundle & {
         }
       }
       return false;
+    },
+    async setAttachment(campaignId, attachment) {
+      const existing = state.campaigns.get(campaignId);
+      if (!existing) throw new NotFoundError("Campaign not found");
+      state.campaignAttachments.set(campaignId, attachment);
+      const updated: CampaignRecord = {
+        ...existing,
+        attachmentName: attachment.filename,
+        attachmentMime: attachment.contentType,
+        attachmentSize: attachment.data.length,
+        updatedAt: new Date(),
+      };
+      state.campaigns.set(campaignId, updated);
+      return updated;
+    },
+    async clearAttachment(campaignId) {
+      const existing = state.campaigns.get(campaignId);
+      if (!existing) throw new NotFoundError("Campaign not found");
+      state.campaignAttachments.delete(campaignId);
+      const updated: CampaignRecord = {
+        ...existing,
+        attachmentName: null,
+        attachmentMime: null,
+        attachmentSize: 0,
+        updatedAt: new Date(),
+      };
+      state.campaigns.set(campaignId, updated);
+      return updated;
+    },
+    async getAttachment(campaignId) {
+      return state.campaignAttachments.get(campaignId) || null;
     },
   };
 
@@ -1160,12 +1205,101 @@ export function createInMemoryRepositories(): IRepositoryBundle & {
     },
   };
 
+  const blocklist: IBlocklistRepository = {
+    async findAll() {
+      return Array.from(state.blocklist.values()).sort((a, b) => b.id - a.id);
+    },
+    async listBlockedEmails() {
+      return new Set(
+        Array.from(state.blocklist.values()).map((b) =>
+          normalizePrimaryEmail(b.email),
+        ),
+      );
+    },
+    async isBlocked(email) {
+      const norm = normalizePrimaryEmail(email);
+      return Array.from(state.blocklist.values()).some(
+        (b) => normalizePrimaryEmail(b.email) === norm,
+      );
+    },
+    async blockEmail(email, reason = "") {
+      const norm = normalizePrimaryEmail(email);
+      const now = new Date();
+      let existing = Array.from(state.blocklist.values()).find(
+        (b) => normalizePrimaryEmail(b.email) === norm,
+      );
+      if (existing) {
+        existing = { ...existing, reason: reason.trim() };
+        state.blocklist.set(existing.id, existing);
+      } else {
+        existing = {
+          id: nextId(),
+          email: norm,
+          reason: reason.trim(),
+          createdAt: now,
+        };
+        state.blocklist.set(existing.id, existing);
+      }
+
+      let cancelledPendingCount = 0;
+      const matchingIds = new Set(
+        Array.from(state.contacts.values())
+          .filter((c) => normalizePrimaryEmail(c.email) === norm)
+          .map((c) => c.id),
+      );
+      for (const [id, cc] of state.campaignContacts.entries()) {
+        if (
+          matchingIds.has(cc.contactId) &&
+          ["QUEUED", "SCHEDULED"].includes(cc.status)
+        ) {
+          state.campaignContacts.set(id, {
+            ...cc,
+            status: "CANCELLED",
+            errorMessage: "Blocked by global campaign blocklist",
+            updatedAt: now,
+          });
+          cancelledPendingCount += 1;
+        }
+      }
+      for (const [id, m] of state.messages.entries()) {
+        if (
+          matchingIds.has(m.contactId) &&
+          ["QUEUED", "SCHEDULED"].includes(m.status)
+        ) {
+          state.messages.set(id, {
+            ...m,
+            status: "CANCELLED",
+            errorMessage: "Blocked by global campaign blocklist",
+            updatedAt: now,
+          });
+          state.events.push({
+            id: nextId(),
+            emailMessageId: m.id,
+            campaignId: m.campaignId,
+            contactId: m.contactId,
+            emailAccountId: null,
+            eventType: "cancelled",
+            details: { reason: "blocked_contact" },
+            createdAt: now,
+          });
+        }
+      }
+      return { blocked: existing, cancelledPendingCount };
+    },
+    async unblockById(id) {
+      if (!state.blocklist.delete(id)) {
+        throw new NotFoundError("Blocked contact not found");
+      }
+    },
+  };
+
   return {
     _state: state,
     contacts,
     accounts,
     campaigns,
     messages,
+    blocklist,
     system,
     async close() {},
   };

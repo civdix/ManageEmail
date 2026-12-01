@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { google } from "googleapis";
 import type { JobConfig } from "../config/jobEnv.js";
 import type { IAccountRepository } from "../repositories/interfaces.js";
-import type { EmailAccountRecord } from "../types/domain.js";
+import type { CampaignAttachmentData, EmailAccountRecord } from "../types/domain.js";
 import { decryptSecret, encryptSecret } from "../utils/crypto.js";
 import {
   AuthenticationError,
@@ -65,12 +65,58 @@ export function sanitizeHeaderValue(value: unknown): string {
   return String(value ?? "").replace(/[\r\n]+/g, " ").trim();
 }
 
+function sanitizeAttachmentName(name: string): string {
+  const cleaned = String(name || "resume.pdf")
+    .replace(/[\r\n"/\\]+/g, "_")
+    .trim();
+  return cleaned || "resume.pdf";
+}
+
+function wrapBase64(buf: Buffer): string {
+  const b64 = buf.toString("base64");
+  const lines: string[] = [];
+  for (let i = 0; i < b64.length; i += 76) {
+    lines.push(b64.slice(i, i + 76));
+  }
+  return lines.join("\r\n");
+}
+
+function buildBodyMimeLines(textBody: string, htmlBody: string | null): string[] {
+  if (htmlBody) {
+    const altBoundary = `=_Alt_${crypto.randomBytes(12).toString("hex")}`;
+    return [
+      `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
+      "",
+      `--${altBoundary}`,
+      "Content-Type: text/plain; charset=UTF-8",
+      "Content-Transfer-Encoding: base64",
+      "",
+      wrapBase64(Buffer.from(String(textBody || ""), "utf8")),
+      "",
+      `--${altBoundary}`,
+      "Content-Type: text/html; charset=UTF-8",
+      "Content-Transfer-Encoding: base64",
+      "",
+      wrapBase64(Buffer.from(String(htmlBody), "utf8")),
+      "",
+      `--${altBoundary}--`,
+    ];
+  }
+  return [
+    "Content-Type: text/plain; charset=UTF-8",
+    "Content-Transfer-Encoding: base64",
+    "",
+    wrapBase64(Buffer.from(String(textBody || ""), "utf8")),
+  ];
+}
+
 export function buildMimeMessage({
   from,
   to,
   subject,
   textBody,
   htmlBody = null,
+  attachment = null,
   messageId = null,
 }: {
   from: string;
@@ -78,6 +124,7 @@ export function buildMimeMessage({
   subject: string;
   textBody: string;
   htmlBody?: string | null;
+  attachment?: CampaignAttachmentData | null;
   messageId?: string | null;
 }) {
   const safeFrom = sanitizeHeaderValue(from);
@@ -96,39 +143,35 @@ export function buildMimeMessage({
     `MIME-Version: 1.0`,
   ];
 
-  if (htmlBody) {
-    const boundary = `=_Part_${crypto.randomBytes(12).toString("hex")}`;
-    headers.push(`Content-Type: multipart/alternative; boundary="${boundary}"`);
+  const bodyLines = buildBodyMimeLines(textBody, htmlBody);
+
+  if (attachment && attachment.data && attachment.data.length > 0) {
+    const mixedBoundary = `=_Mixed_${crypto.randomBytes(12).toString("hex")}`;
+    const safeFilename = sanitizeAttachmentName(attachment.filename);
+    const safeMime = sanitizeHeaderValue(
+      attachment.contentType || "application/pdf",
+    );
     const mime = [
       ...headers,
+      `Content-Type: multipart/mixed; boundary="${mixedBoundary}"`,
       "",
-      `--${boundary}`,
-      "Content-Type: text/plain; charset=UTF-8",
+      `--${mixedBoundary}`,
+      ...bodyLines,
+      "",
+      `--${mixedBoundary}`,
+      `Content-Type: ${safeMime}; name="${safeFilename}"`,
+      `Content-Disposition: attachment; filename="${safeFilename}"`,
       "Content-Transfer-Encoding: base64",
       "",
-      Buffer.from(String(textBody || ""), "utf8").toString("base64"),
+      wrapBase64(attachment.data),
       "",
-      `--${boundary}`,
-      "Content-Type: text/html; charset=UTF-8",
-      "Content-Transfer-Encoding: base64",
-      "",
-      Buffer.from(String(htmlBody), "utf8").toString("base64"),
-      "",
-      `--${boundary}--`,
+      `--${mixedBoundary}--`,
       "",
     ].join("\r\n");
     return { raw: encodeBase64Url(mime), rfcMessageId };
   }
 
-  headers.push("Content-Type: text/plain; charset=UTF-8");
-  headers.push("Content-Transfer-Encoding: base64");
-  const mime = [
-    ...headers,
-    "",
-    Buffer.from(String(textBody || ""), "utf8").toString("base64"),
-    "",
-  ].join("\r\n");
-
+  const mime = [...headers, ...bodyLines, ""].join("\r\n");
   return { raw: encodeBase64Url(mime), rfcMessageId };
 }
 
@@ -431,12 +474,14 @@ export function createGmailService({
       subject,
       textBody,
       htmlBody = null,
+      attachment = null,
     }: {
       account: EmailAccountRecord;
       to: string;
       subject: string;
       textBody: string;
       htmlBody?: string | null;
+      attachment?: CampaignAttachmentData | null;
     }) {
       const { raw, rfcMessageId } = buildMimeMessage({
         from: account.email,
@@ -444,6 +489,7 @@ export function createGmailService({
         subject,
         textBody,
         htmlBody,
+        attachment,
       });
 
       const res = await withAuthRetry(account.id, (tokens) =>

@@ -113,9 +113,25 @@ export interface CampaignRecord {
   minIntervalSeconds: number;
   maxIntervalSeconds: number;
   openTrackingEnabled: boolean;
+  attachmentName: string | null;
+  attachmentMime: string | null;
+  attachmentSize: number;
   lastError: string | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface CampaignAttachmentData {
+  filename: string;
+  contentType: string;
+  data: Buffer;
+}
+
+export interface BlockedContactRecord {
+  id: number;
+  email: string;
+  reason: string;
+  createdAt: Date;
 }
 
 export interface CampaignContactRecord {

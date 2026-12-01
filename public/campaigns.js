@@ -494,6 +494,9 @@
         s.total_contacts > 0
           ? Math.round(((s.sent + s.failed + s.bounced) / s.total_contacts) * 100)
           : 0;
+      const attachmentHtml = c.attachment_name
+        ? `<a href="/api/campaigns/${c.id}/attachment" target="_blank" rel="noopener noreferrer">${esc(c.attachment_name)}</a> (${Math.max(1, Math.round((c.attachment_size || 0) / 1024))} KB) <button class="btn btn-danger btn-xs" id="cd-remove-attachment-btn" type="button" style="margin-left:0.4rem;">Remove</button>`
+        : `<span class="muted-note">None attached</span>`;
       document.getElementById("cd-summary-grid").innerHTML = `
         <div class="cd-stat"><span>Contacts</span><strong>${s.total_contacts}</strong></div>
         <div class="cd-stat"><span>Sent</span><strong>${s.sent}</strong></div>
@@ -503,7 +506,22 @@
         <div class="cd-stat"><span>Failed / Bounced</span><strong>${s.failed} / ${s.bounced}</strong></div>
         <div class="cd-stat"><span>Window</span><strong>${esc(c.start_time)}–${esc(c.end_time)} (${esc(c.timezone)})</strong></div>
         <div class="cd-stat"><span>Progress</span><strong>${pct}%</strong></div>
+        <div class="cd-stat"><span>PDF Resume</span><strong>${attachmentHtml}</strong></div>
       `;
+
+      document
+        .getElementById("cd-remove-attachment-btn")
+        ?.addEventListener("click", async () => {
+          if (!window.confirm("Remove the attached PDF resume from this campaign?")) {
+            return;
+          }
+          try {
+            await apiJson(`/api/campaigns/${c.id}/attachment`, { method: "DELETE" });
+            loadCampaignDetail(c.id);
+          } catch (err) {
+            alert(err.message);
+          }
+        });
 
       // Contacts tab
       const selectAllContactsCb = document.getElementById("cd-contacts-select-all");
@@ -547,6 +565,7 @@
                   ? `<button class="btn btn-danger btn-xs cd-cancel-contact" data-contact-id="${row.id}">Cancel</button>`
                   : ""
               }
+              <button class="btn btn-danger btn-xs cd-block-contact" data-email="${esc(row.email)}">Block</button>
             </td>
           </tr>
         `;
@@ -571,6 +590,13 @@
             { method: "POST" },
           );
           loadCampaignDetail(c.id);
+        });
+      });
+      contactsBody.querySelectorAll(".cd-block-contact").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          blockEmailAddress(btn.dataset.email, "Blocked from campaign", () =>
+            loadCampaignDetail(c.id),
+          );
         });
       });
 
@@ -689,10 +715,18 @@
         return;
       }
       try {
-        await apiJson(`/api/campaigns/${currentCampaignDetailId}/contacts`, {
-          method: "POST",
-          body: JSON.stringify({ contact_ids: ids }),
-        });
+        const res = await apiJson(
+          `/api/campaigns/${currentCampaignDetailId}/contacts`,
+          {
+            method: "POST",
+            body: JSON.stringify({ contact_ids: ids }),
+          },
+        );
+        if (res.blockedSkipped > 0) {
+          alert(
+            `Added ${res.added} contact(s). ${res.blockedSkipped} contact(s) were skipped because they are on the Global Blocklist.`,
+          );
+        }
         loadCampaignDetail(currentCampaignDetailId);
       } catch (err) {
         alert(err.message);
@@ -755,6 +789,40 @@
     document.getElementById("cm-open-tracking").checked = Boolean(
       existing?.open_tracking_enabled,
     );
+
+    const resumeInput = document.getElementById("cm-resume-input");
+    if (resumeInput) resumeInput.value = "";
+    const resumeCurrent = document.getElementById("cm-resume-current");
+    if (resumeCurrent) {
+      if (existing?.attachment_name) {
+        resumeCurrent.style.display = "flex";
+        resumeCurrent.innerHTML = `
+          <span>Currently attached: <a href="/api/campaigns/${existing.id}/attachment" target="_blank" rel="noopener noreferrer">${esc(existing.attachment_name)}</a> (${Math.max(1, Math.round((existing.attachment_size || 0) / 1024))} KB)</span>
+          <button type="button" id="cm-resume-remove-btn" class="btn btn-danger btn-xs">Remove PDF</button>
+        `;
+        document
+          .getElementById("cm-resume-remove-btn")
+          ?.addEventListener("click", async () => {
+            if (!window.confirm("Remove the attached PDF resume?")) return;
+            try {
+              await apiJson(`/api/campaigns/${existing.id}/attachment`, {
+                method: "DELETE",
+              });
+              resumeCurrent.style.display = "none";
+              resumeCurrent.innerHTML = "";
+              loadCampaigns();
+              if (currentActivePage === "campaign-detail" && currentCampaignDetailId === existing.id) {
+                loadCampaignDetail(existing.id);
+              }
+            } catch (err) {
+              alert(err.message);
+            }
+          });
+      } else {
+        resumeCurrent.style.display = "none";
+        resumeCurrent.innerHTML = "";
+      }
+    }
 
     const activeDays = new Set(
       existing ? existing.days_of_week : [1, 2, 3, 4, 5],
@@ -877,20 +945,42 @@
     };
 
     try {
+      let savedId = id ? Number(id) : null;
       if (id) {
         await apiJson(`/api/campaigns/${id}`, {
           method: "PUT",
           body: JSON.stringify(payload),
         });
       } else {
-        await apiJson("/api/campaigns", {
+        const created = await apiJson("/api/campaigns", {
           method: "POST",
           body: JSON.stringify(payload),
         });
+        savedId = created.campaign?.id || null;
       }
+
+      const resumeFile = document.getElementById("cm-resume-input")?.files?.[0];
+      if (resumeFile && savedId) {
+        const fd = new FormData();
+        fd.append("file", resumeFile);
+        const uploadResp = await fetch(`/api/campaigns/${savedId}/attachment`, {
+          method: "POST",
+          body: fd,
+        });
+        const uploadJson = await uploadResp.json().catch(() => ({}));
+        if (!uploadResp.ok) {
+          throw new Error(
+            uploadJson.error || `PDF upload failed (${uploadResp.status})`,
+          );
+        }
+      }
+
       campaignModal.style.display = "none";
       loadCampaigns();
       loadOutreachDashboard();
+      if (currentActivePage === "campaign-detail" && savedId === currentCampaignDetailId) {
+        loadCampaignDetail(savedId);
+      }
     } catch (err) {
       alert(err.message);
     }
@@ -1082,6 +1172,7 @@
             <button class="btn btn-secondary btn-xs oc-view" data-contact='${esc(JSON.stringify({ name: c.name, email: c.email, company: c.company, role: c.role, job_url: c.job_url, linkedin_url: c.linkedin_url, reply_snippet: c.reply_snippet, provider_thread_id: c.provider_thread_id, error_message: c.error_message }))}'>View</button>
             ${c.campaign_id ? `<button class="btn btn-secondary btn-xs oc-preview" data-campaign-id="${c.campaign_id}" data-contact-id="${c.id}">Preview email</button>` : ""}
             ${c.campaign_id && ["QUEUED", "SCHEDULED"].includes(c.campaign_status) ? `<button class="btn btn-danger btn-xs oc-cancel" data-campaign-id="${c.campaign_id}" data-contact-id="${c.id}">Cancel</button>` : ""}
+            <button class="btn btn-danger btn-xs oc-block" data-email="${esc(c.email)}">Block</button>
             ${c.provider_thread_id && !String(c.provider_thread_id).startsWith("dryrun-") ? `<a class="btn btn-secondary btn-xs" href="https://mail.google.com/mail/u/0/#all/${encodeURIComponent(c.provider_thread_id)}" target="_blank" rel="noopener noreferrer">Open conversation</a>` : ""}
           </td>
         </tr>
@@ -1125,6 +1216,13 @@
           loadContacts();
         });
       });
+      tbody.querySelectorAll(".oc-block").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          blockEmailAddress(btn.dataset.email, "Blocked from contacts", () =>
+            loadContacts(),
+          );
+        });
+      });
     } catch (err) {
       tbody.innerHTML = `<tr><td colspan="11" class="text-center error-text">${esc(err.message)}</td></tr>`;
     }
@@ -1139,6 +1237,113 @@
   document
     .getElementById("refresh-contacts-btn")
     ?.addEventListener("click", loadContacts);
+
+  async function blockEmailAddress(email, defaultReason = "", onDone = null) {
+    if (!email) return;
+    if (
+      !window.confirm(
+        `Block "${email}" from ALL campaigns? Any queued or scheduled emails to this address will be cancelled and you will never email them.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      const res = await apiJson("/api/blocklist", {
+        method: "POST",
+        body: JSON.stringify({ email, reason: defaultReason }),
+      });
+      if (res.cancelledPendingCount > 0) {
+        alert(
+          `Blocked ${res.blocked.email} and cancelled ${res.cancelledPendingCount} pending email(s).`,
+        );
+      }
+      await loadBlocklist();
+      if (onDone) await onDone();
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  async function loadBlocklist() {
+    const tbody = document.getElementById("blocklist-tbody");
+    if (!tbody) return;
+    try {
+      const data = await apiJson("/api/blocklist");
+      const items = data.blocked || [];
+      if (items.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="4" class="text-center"><div class="empty-state"><i class="fa-solid fa-ban"></i><p>No blocked email addresses yet.</p></div></td></tr>`;
+        return;
+      }
+      tbody.innerHTML = items
+        .map(
+          (b) => `
+        <tr>
+          <td><strong>${esc(b.email)}</strong></td>
+          <td>${esc(b.reason || "—")}</td>
+          <td>${fmtDate(b.created_at)}</td>
+          <td>
+            <button class="btn btn-secondary btn-xs bl-unblock" data-id="${b.id}" data-email="${esc(b.email)}">Unblock</button>
+          </td>
+        </tr>
+      `,
+        )
+        .join("");
+
+      tbody.querySelectorAll(".bl-unblock").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (
+            !window.confirm(
+              `Unblock "${btn.dataset.email}" so they can be added to future campaigns?`,
+            )
+          ) {
+            return;
+          }
+          try {
+            await apiJson(`/api/blocklist/${btn.dataset.id}`, {
+              method: "DELETE",
+            });
+            loadBlocklist();
+          } catch (err) {
+            alert(err.message);
+          }
+        });
+      });
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="4" class="text-center error-text">${esc(err.message)}</td></tr>`;
+    }
+  }
+
+  document
+    .getElementById("blocklist-form")
+    ?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const emailInput = document.getElementById("blocklist-email-input");
+      const reasonInput = document.getElementById("blocklist-reason-input");
+      const email = (emailInput?.value || "").trim();
+      const reason = (reasonInput?.value || "").trim();
+      if (!email) return;
+      try {
+        const res = await apiJson("/api/blocklist", {
+          method: "POST",
+          body: JSON.stringify({ email, reason }),
+        });
+        if (emailInput) emailInput.value = "";
+        if (reasonInput) reasonInput.value = "";
+        if (res.cancelledPendingCount > 0) {
+          alert(
+            `Blocked ${res.blocked.email} and cancelled ${res.cancelledPendingCount} pending email(s).`,
+          );
+        }
+        loadBlocklist();
+        loadContacts();
+      } catch (err) {
+        alert(err.message);
+      }
+    });
+
+  document
+    .getElementById("refresh-blocklist-btn")
+    ?.addEventListener("click", loadBlocklist);
 
   // Sending Accounts Page
   async function loadOutreachAccounts() {
@@ -1309,7 +1514,10 @@
     else if (currentActivePage === "campaigns") loadCampaigns();
     else if (currentActivePage === "campaign-detail")
       loadCampaignDetail(currentCampaignDetailId);
-    else if (currentActivePage === "contacts") loadContacts();
+    else if (currentActivePage === "contacts") {
+      loadContacts();
+      loadBlocklist();
+    }
     else if (currentActivePage === "email-accounts") loadOutreachAccounts();
     else if (currentActivePage === "system-logs") loadSystemLogs();
   }

@@ -1,6 +1,8 @@
 import type {
   AccountStatus,
   AuthStatus,
+  BlockedContactRecord,
+  CampaignAttachmentData,
   CampaignContactRecord,
   CampaignRecord,
   CampaignStatus,
@@ -222,6 +224,23 @@ export interface ICampaignRepository {
   cancelPendingForCampaign(campaignId: number): Promise<number>;
   cancelContact(campaignId: number, contactId: number): Promise<void>;
   completeIfNoPending(campaignId: number): Promise<boolean>;
+  setAttachment(
+    campaignId: number,
+    attachment: CampaignAttachmentData,
+  ): Promise<CampaignRecord>;
+  clearAttachment(campaignId: number): Promise<CampaignRecord>;
+  getAttachment(campaignId: number): Promise<CampaignAttachmentData | null>;
+}
+
+export interface IBlocklistRepository {
+  findAll(): Promise<BlockedContactRecord[]>;
+  listBlockedEmails(): Promise<Set<string>>;
+  isBlocked(email: string): Promise<boolean>;
+  blockEmail(
+    email: string,
+    reason?: string,
+  ): Promise<{ blocked: BlockedContactRecord; cancelledPendingCount: number }>;
+  unblockById(id: number): Promise<void>;
 }
 
 export interface IMessageRepository {
@@ -343,6 +362,7 @@ export interface IRepositoryBundle {
   accounts: IAccountRepository;
   campaigns: ICampaignRepository;
   messages: IMessageRepository;
+  blocklist: IBlocklistRepository;
   system: ISystemRepository;
   close(): Promise<void>;
 }

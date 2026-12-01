@@ -1,4 +1,5 @@
 import express from "express";
+import multer from "multer";
 import type { createCampaignsController } from "../controllers/campaignsController.js";
 import { validateBody } from "../middleware/security.js";
 import {
@@ -7,6 +8,11 @@ import {
   campaignPatchSchema,
   immediateSendSchema,
 } from "../models/validationSchemas.js";
+
+const uploadPdf = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+});
 
 export function createCampaignsRouter(
   controller: ReturnType<typeof createCampaignsController>,
@@ -43,6 +49,14 @@ export function createCampaignsRouter(
   router.get("/:id/messages", controller.messages);
   router.get("/:id/events", controller.events);
   router.get("/:id/analytics", controller.analytics);
+
+  router.post(
+    "/:id/attachment",
+    uploadPdf.single("file"),
+    controller.uploadAttachment,
+  );
+  router.get("/:id/attachment", controller.downloadAttachment);
+  router.delete("/:id/attachment", controller.deleteAttachment);
 
   return router;
 }

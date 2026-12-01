@@ -273,6 +273,60 @@ describe("Security, .env.job Isolation & Supertest E2E Dry Run", () => {
         .send({ csvText: "a".repeat(2.2 * 1024 * 1024) });
       expect(hugeJson.status).toBe(413);
       expect(hugeJson.body.code).toBe("PAYLOAD_TOO_LARGE");
+
+      // 12. PDF resume upload, download, validation, and delete
+      const badPdf = await request(app)
+        .post(`/api/campaigns/${campId}/attachment`)
+        .set("Cookie", cookie)
+        .attach("file", Buffer.from("not a pdf", "utf8"), {
+          filename: "notes.txt",
+          contentType: "text/plain",
+        });
+      expect(badPdf.status).toBe(400);
+
+      const samplePdf = Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n", "utf8");
+      const upPdf = await request(app)
+        .post(`/api/campaigns/${campId}/attachment`)
+        .set("Cookie", cookie)
+        .attach("file", samplePdf, {
+          filename: "My_Resume.pdf",
+          contentType: "application/pdf",
+        });
+      expect(upPdf.status).toBe(200);
+      expect(upPdf.body.campaign.attachment_name).toBe("My_Resume.pdf");
+      expect(upPdf.body.campaign.attachment_size).toBe(samplePdf.length);
+
+      const dlPdf = await request(app)
+        .get(`/api/campaigns/${campId}/attachment`)
+        .set("Cookie", cookie);
+      expect(dlPdf.status).toBe(200);
+      expect(dlPdf.headers["content-type"]).toContain("application/pdf");
+
+      const delPdf = await request(app)
+        .delete(`/api/campaigns/${campId}/attachment`)
+        .set("Cookie", cookie);
+      expect(delPdf.status).toBe(200);
+      expect(delPdf.body.campaign.attachment_name).toBeNull();
+
+      // 13. Global campaign blocklist API (add, list, remove)
+      const blockRes = await request(app)
+        .post("/api/blocklist")
+        .set("Cookie", cookie)
+        .send({ email: "NeverEmail+tag@Example.COM", reason: "Requested opt-out" });
+      expect(blockRes.status).toBe(201);
+      expect(blockRes.body.blocked.email).toBe("neveremail@example.com");
+
+      const listBlockRes = await request(app)
+        .get("/api/blocklist")
+        .set("Cookie", cookie);
+      expect(listBlockRes.status).toBe(200);
+      expect(listBlockRes.body.blocked.length).toBeGreaterThanOrEqual(1);
+
+      const unblockRes = await request(app)
+        .delete(`/api/blocklist/${blockRes.body.blocked.id}`)
+        .set("Cookie", cookie);
+      expect(unblockRes.status).toBe(200);
+      expect(unblockRes.body.removed).toBe(true);
     } finally {
       if (prevEmailAccounts === undefined) delete process.env.EMAIL_ACCOUNTS;
       else process.env.EMAIL_ACCOUNTS = prevEmailAccounts;

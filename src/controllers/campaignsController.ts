@@ -2,7 +2,7 @@ import type { NextFunction, Request, Response } from "express";
 import type { CampaignService } from "../services/campaignService.js";
 import type { ReplyWorker } from "../workers/replyWorker.js";
 import type { SendWorker } from "../workers/sendWorker.js";
-import { NotFoundError } from "../utils/errors.js";
+import { NotFoundError, ValidationError } from "../utils/errors.js";
 
 export function createCampaignsController(
   campaignService: CampaignService,
@@ -257,6 +257,72 @@ export function createCampaignsController(
           failedValidationCount: batch.failedValidationCount,
           delayMs: batch.delayMs,
         });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    async uploadAttachment(req: Request, res: Response, next: NextFunction) {
+      try {
+        if (!req.file) {
+          throw new ValidationError("PDF file is required");
+        }
+        const origName = (req.file.originalname || "resume.pdf").trim();
+        const mime = (req.file.mimetype || "").toLowerCase();
+        if (!origName.toLowerCase().endsWith(".pdf")) {
+          throw new ValidationError("Only .pdf resume files are permitted");
+        }
+        if (
+          mime &&
+          !["application/pdf", "application/x-pdf", "application/octet-stream"].includes(mime)
+        ) {
+          throw new ValidationError(`Unsupported attachment MIME type: ${mime}`);
+        }
+        const magic = req.file.buffer.subarray(0, 5).toString("ascii");
+        if (magic !== "%PDF-") {
+          throw new ValidationError("Uploaded file is not a valid PDF document");
+        }
+        const campaign = await campaignService.setCampaignAttachment(
+          Number(req.params.id),
+          {
+            filename: origName,
+            contentType: "application/pdf",
+            data: req.file.buffer,
+          },
+        );
+        res.json({ success: true, campaign });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    async downloadAttachment(req: Request, res: Response, next: NextFunction) {
+      try {
+        const att = await campaignService.getCampaignAttachment(
+          Number(req.params.id),
+        );
+        if (!att) {
+          throw new NotFoundError("No resume attached to this campaign");
+        }
+        res.setHeader("Content-Type", att.contentType);
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Content-Security-Policy", "sandbox");
+        res.setHeader(
+          "Content-Disposition",
+          `attachment; filename="${encodeURIComponent(att.filename)}"`,
+        );
+        res.send(att.data);
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    async deleteAttachment(req: Request, res: Response, next: NextFunction) {
+      try {
+        const campaign = await campaignService.removeCampaignAttachment(
+          Number(req.params.id),
+        );
+        res.json({ success: true, campaign });
       } catch (err) {
         next(err);
       }

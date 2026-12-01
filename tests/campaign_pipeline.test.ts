@@ -11,6 +11,7 @@ import {
 } from "../src/services/schedulerService.js";
 import { createCampaignService } from "../src/services/campaignService.js";
 import {
+  buildMimeMessage,
   createGmailService,
   type GmailClientAdapter,
 } from "../src/services/gmailService.js";
@@ -72,6 +73,7 @@ function setupPipelineTest(options: {
     repos.campaigns,
     repos.messages,
     logger,
+    repos.blocklist,
   );
   const campaignService = createCampaignService(
     repos,
@@ -463,5 +465,166 @@ describe("Scheduler, Campaign Pipeline, Retries & Reply Detection", () => {
     const det = await ctx.campaignService.getCampaignDetails(camp.id);
     expect(det?.contacts[0].campaign_status).toBe("REPLIED");
     expect(det?.contacts[0].reply_snippet).toBe("Sure, happy to refer you!");
+  });
+
+  it("attaches PDF resume as multipart/mixed MIME when configured on campaign", async () => {
+    const sentRaws: string[] = [];
+    const ctx = setupPipelineTest({
+      dryRun: false,
+      adapter: {
+        sendMessage: async (_auth, rawBase64Url) => {
+          const decoded = Buffer.from(rawBase64Url, "base64url").toString("utf8");
+          sentRaws.push(decoded);
+          return { id: "msg-pdf-1", threadId: "thr-pdf-1" };
+        },
+        listMessages: async () => ({ messages: [] }),
+      },
+    });
+
+    const pdfBytes = Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n", "utf8");
+    const mimeObj = buildMimeMessage({
+      from: "sender@gmail.com",
+      to: "hiring@example.com",
+      subject: "Resume attached",
+      textBody: "Please find my resume attached.",
+      attachment: {
+        filename: "Shivam_Resume.pdf",
+        contentType: "application/pdf",
+        data: pdfBytes,
+      },
+    });
+    const mimeStandalone = Buffer.from(mimeObj.raw, "base64url").toString("utf8");
+    expect(mimeStandalone).toContain("Content-Type: multipart/mixed;");
+    expect(mimeStandalone).toContain('filename="Shivam_Resume.pdf"');
+    expect(mimeStandalone).toContain(pdfBytes.toString("base64"));
+
+    const acc = await ctx.accountService.upsertOAuthAccount({
+      email: "sender@gmail.com",
+      tokens: {
+        access_token: "tok",
+        refresh_token: "ref",
+        expiry_date: Date.now() + 3600_000,
+      },
+    });
+    const c1 = await ctx.contactService.createOrUpdateContact({
+      name: "Alice",
+      email: "alice@example.com",
+      company: "Acme",
+      role: "SWE",
+      job_url: "https://acme.test/job",
+      linkedin_url: "",
+      source: "manual",
+    });
+    const camp = await ctx.campaignService.createCampaign({
+      name: "PDF Resume Campaign",
+      subject_template: "Hi {{name}}",
+      body_template: "Hello {{name}} at {{company}}",
+      timezone: "UTC",
+      start_time: "00:00",
+      end_time: "23:59",
+      days_of_week: [0, 1, 2, 3, 4, 5, 6],
+      min_interval_seconds: 0,
+      max_interval_seconds: 0,
+      account_ids: [acc.id],
+      contact_ids: [c1.id],
+    });
+    await ctx.campaignService.setCampaignAttachment(camp.id, {
+      filename: "Candidate_Resume.pdf",
+      contentType: "application/pdf",
+      data: pdfBytes,
+    });
+
+    const t0 = new Date("2026-12-01T10:00:00.000Z");
+    await ctx.campaignService.startCampaign(camp.id, { now: t0 });
+    const res = await ctx.sendWorker.processDueJobs({ now: t0 });
+
+    expect(res.sent).toBe(1);
+    expect(sentRaws).toHaveLength(1);
+    expect(sentRaws[0]).toContain("Content-Type: multipart/mixed;");
+    expect(sentRaws[0]).toContain('filename="Candidate_Resume.pdf"');
+    expect(sentRaws[0]).toContain("Content-Transfer-Encoding: base64");
+    expect(sentRaws[0]).toContain(pdfBytes.toString("base64"));
+  });
+
+  it("blocks emails globally across campaign assignment, scheduling, and sendWorker (+tag included)", async () => {
+    let sendsAttempted = 0;
+    const ctx = setupPipelineTest({
+      dryRun: false,
+      adapter: {
+        sendMessage: async () => {
+          sendsAttempted += 1;
+          return { id: "msg-should-not-send", threadId: "thr-nope" };
+        },
+        listMessages: async () => ({ messages: [] }),
+      },
+    });
+
+    const acc = await ctx.accountService.upsertOAuthAccount({
+      email: "sender@gmail.com",
+      tokens: {
+        access_token: "tok",
+        refresh_token: "ref",
+        expiry_date: Date.now() + 3600_000,
+      },
+    });
+    const cBlockedBefore = await ctx.contactService.createOrUpdateContact({
+      name: "Bob",
+      email: "bob@company.com",
+      company: "Co",
+      role: "Eng",
+      job_url: "",
+      linkedin_url: "",
+      source: "manual",
+    });
+    const cScheduledThenBlocked = await ctx.contactService.createOrUpdateContact({
+      name: "Carol",
+      email: "carol+ref@company.com",
+      company: "Co",
+      role: "Eng",
+      job_url: "",
+      linkedin_url: "",
+      source: "manual",
+    });
+
+    // Block Bob before creating/assigning campaign
+    await ctx.repos.blocklist.blockEmail("bob+alias@company.com", "Do not email");
+
+    const camp = await ctx.campaignService.createCampaign({
+      name: "Blocklist Guard Campaign",
+      subject_template: "Hi {{name}}",
+      body_template: "Hello {{name}}",
+      timezone: "UTC",
+      start_time: "00:00",
+      end_time: "23:59",
+      days_of_week: [0, 1, 2, 3, 4, 5, 6],
+      min_interval_seconds: 0,
+      max_interval_seconds: 0,
+      account_ids: [acc.id],
+      contact_ids: [cBlockedBefore.id, cScheduledThenBlocked.id],
+    });
+
+    // Only Carol should be added; Bob is filtered by primary email blocklist
+    const addExtra = await ctx.campaignService.addContactsToCampaign(camp.id, [
+      cBlockedBefore.id,
+    ]);
+    expect(addExtra.blockedSkipped).toBe(1);
+
+    const t0 = new Date("2026-12-01T10:00:00.000Z");
+    await ctx.campaignService.startCampaign(camp.id, { now: t0 });
+
+    // Now block Carol (canonical carol@company.com) BEFORE sendWorker runs
+    const blockedCarol = await ctx.repos.blocklist.blockEmail(
+      "carol@company.com",
+      "Opted out",
+    );
+    expect(blockedCarol.cancelledPendingCount).toBe(1);
+
+    const run = await ctx.sendWorker.processDueJobs({ now: t0 });
+    expect(run.processed).toBe(0);
+    expect(sendsAttempted).toBe(0);
+
+    const det = await ctx.campaignService.getCampaignDetails(camp.id);
+    expect(det?.contacts).toHaveLength(1);
+    expect(det?.contacts[0].campaign_status).toBe("CANCELLED");
   });
 });

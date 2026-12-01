@@ -169,6 +169,15 @@ export const immediateSendSchema = z.object({
   contact_ids: z.array(z.coerce.number().int().positive()).optional(),
 });
 
+export const blockContactSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .transform((v) => normalizePrimaryEmail(v))
+    .pipe(z.string().email("Valid email address is required")),
+  reason: z.string().trim().max(500).optional().default(""),
+});
+
 export const killSwitchSchema = z.object({
   active: z.boolean().optional().default(true),
 });

@@ -29,6 +29,7 @@ import {
 } from "./controllers/accountsController.js";
 import { createMessagesController } from "./controllers/messagesController.js";
 import { createSystemController } from "./controllers/systemController.js";
+import { createBlocklistController } from "./controllers/blocklistController.js";
 import { createContactsRouter } from "./routes/contactsRoutes.js";
 import { createCampaignsRouter } from "./routes/campaignsRoutes.js";
 import {
@@ -40,6 +41,7 @@ import {
   createSystemRouter,
   createTrackingRouter,
 } from "./routes/systemRoutes.js";
+import { createBlocklistRouter } from "./routes/blocklistRoutes.js";
 
 export interface OutreachModuleOptions {
   jobConfig?: JobConfig;
@@ -86,6 +88,7 @@ export function buildOutreachModule(
     repos.campaigns,
     repos.messages,
     logger,
+    repos.blocklist,
   );
   const campaignService = createCampaignService(
     repos,
@@ -173,6 +176,7 @@ export function buildOutreachModule(
         gmailService,
       );
       const systemCtrl = createSystemController(repos, jobConfig, logger);
+      const blocklistCtrl = createBlocklistController(repos.blocklist, logger);
 
       targetApp.use("/api/contacts", createContactsRouter(contactsCtrl));
       targetApp.use("/api/campaigns", createCampaignsRouter(campaignsCtrl));
@@ -183,6 +187,7 @@ export function buildOutreachModule(
       );
       targetApp.use("/api/oauth", createOAuthRouter(oauthCtrl));
       targetApp.use("/api/email-messages", createMessagesRouter(messagesCtrl));
+      targetApp.use("/api/blocklist", createBlocklistRouter(blocklistCtrl));
       targetApp.use("/api/system", createSystemRouter(systemCtrl));
     },
     mountErrorHandler(targetApp: Express) {

@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
 import type {
+  IBlocklistRepository,
   ICampaignRepository,
   IMessageRepository,
 } from "../repositories/interfaces.js";
+import { normalizePrimaryEmail } from "../utils/email.js";
 import type { AppLogger } from "../utils/logger.js";
 import { NotFoundError, ValidationError } from "../utils/errors.js";
 import { renderEmailTemplate } from "./templateService.js";
@@ -280,6 +282,7 @@ export function createSchedulerService(
   campaignRepo: ICampaignRepository,
   messageRepo: IMessageRepository,
   logger?: AppLogger,
+  blocklistRepo?: IBlocklistRepository,
 ) {
   return {
     async scheduleCampaign(
@@ -300,6 +303,9 @@ export function createSchedulerService(
       const pendingRows = await campaignRepo.getPendingContactsForScheduling(
         campaign.id,
       );
+      const blockedEmails = blocklistRepo
+        ? await blocklistRepo.listBlockedEmails()
+        : new Set<string>();
 
       const validItems: Array<{
         campaignContactId: number;
@@ -315,6 +321,12 @@ export function createSchedulerService(
       }> = [];
 
       for (const { campaignContact, contact } of pendingRows) {
+        if (blockedEmails.has(normalizePrimaryEmail(contact.email))) {
+          await campaignRepo
+            .cancelContact(campaign.id, contact.id)
+            .catch(() => {});
+          continue;
+        }
         const rendered = renderEmailTemplate(
           campaign.subjectTemplate,
           campaign.bodyTemplate,

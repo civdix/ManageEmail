@@ -2,6 +2,7 @@ import { PrismaClient } from "@prisma/client";
 import type {
   AccountStatus,
   AuthStatus,
+  CampaignAttachmentData,
   CampaignRecord,
   CampaignStatus,
   ContactRecord,
@@ -11,6 +12,7 @@ import type {
   LogLevel,
 } from "../types/domain.js";
 import { assertEmailTransition } from "../models/emailStateMachine.js";
+import { normalizePrimaryEmail } from "../utils/email.js";
 import { NotFoundError } from "../utils/errors.js";
 import type {
   CampaignContactDetailRow,
@@ -18,6 +20,7 @@ import type {
   ContactListRow,
   DueJobCandidate,
   IAccountRepository,
+  IBlocklistRepository,
   ICampaignRepository,
   IContactRepository,
   IMessageRepository,
@@ -34,10 +37,14 @@ function mapContact(row: any): ContactRecord {
 }
 
 function mapCampaign(row: any): CampaignRecord {
+  const { attachmentData, ...rest } = row;
   return {
-    ...row,
+    ...rest,
     status: row.status as CampaignStatus,
     daysOfWeek: Array.isArray(row.daysOfWeek) ? row.daysOfWeek : [1, 2, 3, 4, 5],
+    attachmentName: row.attachmentName ?? null,
+    attachmentMime: row.attachmentMime ?? null,
+    attachmentSize: attachmentData ? Buffer.from(attachmentData).length : 0,
   };
 }
 
@@ -631,14 +638,17 @@ export function createPrismaRepositories(
       let added = 0;
       const CHUNK_SIZE = 1000;
       const uniqueIds = Array.from(new Set(contactIds));
+      const blockedEmails = await blocklist.listBlockedEmails();
 
       for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
         const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
         const validContacts = await prisma.contact.findMany({
           where: { id: { in: chunk } },
-          select: { id: true },
+          select: { id: true, email: true },
         });
-        const validIds = validContacts.map((c) => c.id);
+        const validIds = validContacts
+          .filter((c) => !blockedEmails.has(normalizePrimaryEmail(c.email)))
+          .map((c) => c.id);
         if (validIds.length === 0) continue;
 
         const created = await prisma.campaignContact.createManyAndReturn({
@@ -814,6 +824,47 @@ export function createPrismaRepositories(
         return res.count > 0;
       }
       return false;
+    },
+
+    async setAttachment(campaignId, attachment: CampaignAttachmentData) {
+      const row = await prisma.campaign.update({
+        where: { id: campaignId },
+        data: {
+          attachmentName: attachment.filename,
+          attachmentMime: attachment.contentType,
+          attachmentData: Uint8Array.from(attachment.data),
+        },
+      });
+      return mapCampaign(row);
+    },
+
+    async clearAttachment(campaignId) {
+      const row = await prisma.campaign.update({
+        where: { id: campaignId },
+        data: {
+          attachmentName: null,
+          attachmentMime: null,
+          attachmentData: null,
+        },
+      });
+      return mapCampaign(row);
+    },
+
+    async getAttachment(campaignId) {
+      const row = await prisma.campaign.findUnique({
+        where: { id: campaignId },
+        select: {
+          attachmentName: true,
+          attachmentMime: true,
+          attachmentData: true,
+        },
+      });
+      if (!row || !row.attachmentData || !row.attachmentName) return null;
+      return {
+        filename: row.attachmentName,
+        contentType: row.attachmentMime || "application/pdf",
+        data: Buffer.from(row.attachmentData),
+      };
     },
   };
 
@@ -1418,11 +1469,113 @@ export function createPrismaRepositories(
     },
   };
 
+  const blocklist: IBlocklistRepository = {
+    async findAll() {
+      return prisma.blockedContact.findMany({
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      });
+    },
+
+    async listBlockedEmails() {
+      const rows = await prisma.blockedContact.findMany({
+        select: { email: true },
+      });
+      return new Set(rows.map((r) => normalizePrimaryEmail(r.email)));
+    },
+
+    async isBlocked(email) {
+      const norm = normalizePrimaryEmail(email);
+      if (!norm) return false;
+      const row = await prisma.blockedContact.findUnique({
+        where: { email: norm },
+        select: { id: true },
+      });
+      return Boolean(row);
+    },
+
+    async blockEmail(email, reason = "") {
+      const norm = normalizePrimaryEmail(email);
+      const blocked = await prisma.blockedContact.upsert({
+        where: { email: norm },
+        update: { reason: reason.trim() },
+        create: { email: norm, reason: reason.trim() },
+      });
+
+      // Immediately cancel any QUEUED or SCHEDULED campaign jobs for this email
+      const matchingContacts = await prisma.contact.findMany({
+        where: {
+          OR: [
+            { email: norm },
+            { email: { startsWith: `${norm.split("@")[0]}+`, mode: "insensitive" } },
+          ],
+        },
+        select: { id: true, email: true },
+      });
+      const matchingIds = matchingContacts
+        .filter((c) => normalizePrimaryEmail(c.email) === norm)
+        .map((c) => c.id);
+
+      let cancelledPendingCount = 0;
+      if (matchingIds.length > 0) {
+        await prisma.$transaction(async (tx) => {
+          const pendingMsgs = await tx.emailMessage.findMany({
+            where: {
+              contactId: { in: matchingIds },
+              status: { in: ["QUEUED", "SCHEDULED"] },
+            },
+            select: { id: true, campaignId: true, contactId: true },
+          });
+          const ccUpd = await tx.campaignContact.updateMany({
+            where: {
+              contactId: { in: matchingIds },
+              status: { in: ["QUEUED", "SCHEDULED"] },
+            },
+            data: {
+              status: "CANCELLED",
+              errorMessage: "Blocked by global campaign blocklist",
+            },
+          });
+          await tx.emailMessage.updateMany({
+            where: {
+              contactId: { in: matchingIds },
+              status: { in: ["QUEUED", "SCHEDULED"] },
+            },
+            data: {
+              status: "CANCELLED",
+              errorMessage: "Blocked by global campaign blocklist",
+            },
+          });
+          if (pendingMsgs.length > 0) {
+            await tx.emailEvent.createMany({
+              data: pendingMsgs.map((m) => ({
+                emailMessageId: m.id,
+                campaignId: m.campaignId,
+                contactId: m.contactId,
+                eventType: "cancelled",
+                details: { reason: "blocked_contact" },
+              })),
+            });
+          }
+          cancelledPendingCount = ccUpd.count;
+        });
+      }
+
+      return { blocked, cancelledPendingCount };
+    },
+
+    async unblockById(id) {
+      const existing = await prisma.blockedContact.findUnique({ where: { id } });
+      if (!existing) throw new NotFoundError("Blocked contact not found");
+      await prisma.blockedContact.delete({ where: { id } });
+    },
+  };
+
   return {
     contacts,
     accounts,
     campaigns,
     messages,
+    blocklist,
     system,
     async close() {
       await prisma.$disconnect();

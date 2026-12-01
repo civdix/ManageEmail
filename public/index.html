@@ -518,6 +518,44 @@
                         </table>
                     </div>
                 </div>
+
+                <div class="content-card">
+                    <div class="table-header">
+                        <div>
+                            <h2>Global Campaign Blocklist ("Never Email")</h2>
+                            <p class="muted-note">Blocked addresses are excluded from all campaigns, never scheduled, and never sent an email. Blocking an address also cancels any pending queued/scheduled emails for it.</p>
+                        </div>
+                        <button id="refresh-blocklist-btn" class="btn btn-secondary" type="button">Refresh</button>
+                    </div>
+                    <form id="blocklist-form" class="form-grid-3" style="margin-bottom: 1rem; align-items: end;">
+                        <div class="form-field">
+                            <label for="blocklist-email-input">Email to Block</label>
+                            <input id="blocklist-email-input" type="email" placeholder="person@company.com" required>
+                        </div>
+                        <div class="form-field">
+                            <label for="blocklist-reason-input">Reason (optional)</label>
+                            <input id="blocklist-reason-input" type="text" placeholder="e.g., Requested no contact, coworker, already referred">
+                        </div>
+                        <div class="form-field">
+                            <button type="submit" class="btn btn-danger">
+                                <i class="fa-solid fa-ban"></i><span>Block Email</span>
+                            </button>
+                        </div>
+                    </form>
+                    <div class="table-wrapper">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Blocked Email</th>
+                                    <th>Reason</th>
+                                    <th>Blocked On</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="blocklist-tbody"></tbody>
+                        </table>
+                    </div>
+                </div>
             </section>
 
             <!-- Sending Email Accounts Section (.env.job OAuth) -->
@@ -754,6 +792,11 @@
                             </div>
                         </div>
                         <textarea id="cm-body" rows="7" placeholder="Hi {{name}},&#10;&#10;I came across your profile while looking at opportunities at {{company}}..." required></textarea>
+                    </div>
+                    <div class="form-field">
+                        <label for="cm-resume-input">PDF Resume Attachment (optional, max 5 MB)</label>
+                        <input id="cm-resume-input" type="file" accept=".pdf,application/pdf">
+                        <div id="cm-resume-current" class="muted-note" style="margin-top: 0.4rem; display: none; align-items: center; gap: 0.6rem;"></div>
                     </div>
                     <div class="form-field">
                         <label class="inline-check">

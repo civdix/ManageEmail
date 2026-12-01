@@ -333,6 +333,17 @@ export function createSendWorker({
         continue;
       }
 
+      const primaryRecipient = normalizePrimaryEmail(
+        candidate.message.recipient,
+      );
+      if (await repos.blocklist.isBlocked(primaryRecipient)) {
+        await repos.campaigns
+          .cancelContact(candidate.campaign.id, candidate.contact.id)
+          .catch(() => {});
+        await repos.campaigns.completeIfNoPending(candidate.campaign.id);
+        continue;
+      }
+
       const domainPart = (
         accountPick.account.email.split("@")[1] || "gmail.com"
       ).replace(/[^a-zA-Z0-9.-]/g, "");
@@ -356,6 +367,9 @@ export function createSendWorker({
       const startedMs = Date.now();
 
       try {
+        const attachment = await repos.campaigns.getAttachment(
+          candidate.campaign.id,
+        );
         let sendResult: {
           providerMessageId: string;
           providerThreadId: string;
@@ -363,9 +377,6 @@ export function createSendWorker({
           isDryRun: boolean;
         };
 
-        const primaryRecipient = normalizePrimaryEmail(
-          candidate.message.recipient,
-        );
         if (jobConfig.dryRun) {
           console.log(
             [
@@ -373,6 +384,9 @@ export function createSendWorker({
               `Account: ${accountPick.account.email}`,
               `To: ${primaryRecipient}`,
               `Subject: ${rendered.subject}`,
+              ...(attachment
+                ? [`Attachment: ${attachment.filename} (${attachment.data.length} bytes)`]
+                : []),
               `Scheduled: ${formatScheduledLog(candidate.message.scheduledAt, candidate.campaign.timezone)}`,
               "No email sent.",
             ].join("\n"),
@@ -398,6 +412,7 @@ export function createSendWorker({
             subject: rendered.subject,
             textBody: rendered.body,
             htmlBody,
+            attachment,
           });
           sendResult = { ...res, isDryRun: false };
         }
@@ -510,10 +525,21 @@ export function createSendWorker({
     const idFilter =
       contactIds && contactIds.length > 0 ? new Set(contactIds) : null;
 
-    const unsentTargets = allContacts.filter((row) => {
-      if (idFilter && !idFilter.has(row.id)) return false;
-      return ["QUEUED", "SCHEDULED", "FAILED"].includes(row.campaign_status);
-    });
+    const blockedEmails = await repos.blocklist.listBlockedEmails();
+    const unsentTargets = [];
+    for (const row of allContacts) {
+      if (idFilter && !idFilter.has(row.id)) continue;
+      if (!["QUEUED", "SCHEDULED", "FAILED"].includes(row.campaign_status)) {
+        continue;
+      }
+      if (blockedEmails.has(normalizePrimaryEmail(row.email))) {
+        await repos.campaigns
+          .cancelContact(campaign.id, row.id)
+          .catch(() => {});
+        continue;
+      }
+      unsentTargets.push(row);
+    }
 
     if (unsentTargets.length === 0) {
       throw new ValidationError(
@@ -607,6 +633,13 @@ export function createSendWorker({
         }
 
         const msg = msgsToSend[i];
+        const primaryRecipient = normalizePrimaryEmail(msg.recipient);
+        if (await repos.blocklist.isBlocked(primaryRecipient)) {
+          await repos.campaigns
+            .cancelContact(campaign.id, msg.contactId)
+            .catch(() => {});
+          continue;
+        }
         const sendNow = new Date();
         const accountPick = await pickEligibleAccount(campaign.id, sendNow);
         if (!accountPick) {
@@ -635,6 +668,7 @@ export function createSendWorker({
 
         const startedMs = Date.now();
         try {
+          const attachment = await repos.campaigns.getAttachment(campaign.id);
           let sendResult: {
             providerMessageId: string;
             providerThreadId: string;
@@ -642,7 +676,6 @@ export function createSendWorker({
             isDryRun: boolean;
           };
 
-          const primaryRecipient = normalizePrimaryEmail(msg.recipient);
           if (jobConfig.dryRun) {
             console.log(
               [
@@ -650,6 +683,9 @@ export function createSendWorker({
                 `Account: ${accountPick.account.email}`,
                 `To: ${primaryRecipient}`,
                 `Subject: ${msg.subject}`,
+                ...(attachment
+                  ? [`Attachment: ${attachment.filename} (${attachment.data.length} bytes)`]
+                  : []),
                 "No email sent.",
               ].join("\n"),
             );
@@ -671,6 +707,7 @@ export function createSendWorker({
               subject: msg.subject,
               textBody: msg.body,
               htmlBody,
+              attachment,
             });
             sendResult = { ...res, isDryRun: false };
           }
