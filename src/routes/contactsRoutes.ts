@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+import os from "node:os";
 import express from "express";
 import multer from "multer";
 import type { createContactsController } from "../controllers/contactsController.js";
@@ -5,8 +7,12 @@ import { validateBody } from "../middleware/security.js";
 import { contactCreateSchema } from "../models/validationSchemas.js";
 
 const uploadCsv = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024 },
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, os.tmpdir()),
+    filename: (_req, _file, cb) =>
+      cb(null, `mailplot-csv-${crypto.randomUUID()}.csv`),
+  }),
+  limits: { fileSize: 20 * 1024 * 1024 },
 });
 
 export function createContactsRouter(
@@ -30,7 +36,11 @@ export function createContactsRouter(
     uploadCsv.single("file"),
     controller.commitImport,
   );
-  router.post("/import/error-report", controller.errorReport);
+  router.post(
+    "/import/error-report",
+    uploadCsv.single("file"),
+    controller.errorReport,
+  );
 
   return router;
 }

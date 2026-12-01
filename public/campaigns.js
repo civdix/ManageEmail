@@ -43,7 +43,7 @@
   }
 
   let currentCampaignDetailId = null;
-  let lastCsvText = "";
+  let lastCsvFile = null;
   let lastCsvMapping = {};
   let cachedUniqueContacts = [];
 
@@ -919,15 +919,21 @@
   const csvDownloadErrorsBtn = document.getElementById("csv-download-errors-btn");
   const csvPreviewArea = document.getElementById("csv-preview-area");
 
+  function buildCsvFormData(file, mapping, updateExisting = false) {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("mapping", JSON.stringify(mapping || {}));
+    fd.append("updateExisting", updateExisting ? "true" : "false");
+    return fd;
+  }
+
   async function runCsvPreview(mappingOverride = null) {
     if (mappingOverride) lastCsvMapping = mappingOverride;
-    let text = lastCsvText;
     if (csvFileInput?.files?.[0] && !mappingOverride) {
-      text = await csvFileInput.files[0].text();
-      lastCsvText = text;
+      lastCsvFile = csvFileInput.files[0];
       lastCsvMapping = {};
     }
-    if (!text.trim()) {
+    if (!lastCsvFile) {
       alert("Select a CSV file first.");
       return;
     }
@@ -936,11 +942,7 @@
     );
     const res = await apiJson("/api/contacts/import/preview", {
       method: "POST",
-      body: JSON.stringify({
-        csvText: text,
-        mapping: lastCsvMapping,
-        updateExisting,
-      }),
+      body: buildCsvFormData(lastCsvFile, lastCsvMapping, updateExisting),
     });
     const p = res.preview;
     lastCsvMapping = p.mapping || {};
@@ -1003,17 +1005,17 @@
     runCsvPreview().catch((e) => alert(e.message)),
   );
   csvCommitBtn?.addEventListener("click", async () => {
+    if (!lastCsvFile) {
+      alert("Preview a CSV file first.");
+      return;
+    }
     try {
       const updateExisting = Boolean(
         document.getElementById("csv-update-existing")?.checked,
       );
       const res = await apiJson("/api/contacts/import/commit", {
         method: "POST",
-        body: JSON.stringify({
-          csvText: lastCsvText,
-          mapping: lastCsvMapping,
-          updateExisting,
-        }),
+        body: buildCsvFormData(lastCsvFile, lastCsvMapping, updateExisting),
       });
       const r = res.result;
       alert(
@@ -1027,18 +1029,26 @@
   });
 
   csvDownloadErrorsBtn?.addEventListener("click", async () => {
-    const resp = await fetch("/api/contacts/import/error-report", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ csvText: lastCsvText, mapping: lastCsvMapping }),
-    });
-    const blob = await resp.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "csv-import-errors.csv";
-    a.click();
-    URL.revokeObjectURL(url);
+    if (!lastCsvFile) return;
+    try {
+      const resp = await fetch("/api/contacts/import/error-report", {
+        method: "POST",
+        body: buildCsvFormData(lastCsvFile, lastCsvMapping),
+      });
+      if (!resp.ok) {
+        const errJson = await resp.json().catch(() => ({}));
+        throw new Error(errJson.error || `Error report failed (${resp.status})`);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "csv-import-errors.csv";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      alert(err.message);
+    }
   });
 
   async function loadContacts() {

@@ -1,31 +1,55 @@
+import fs from "node:fs";
+import type { Readable } from "node:stream";
 import type { NextFunction, Request, Response } from "express";
 import type { ContactService } from "../services/contactService.js";
 import { ValidationError } from "../utils/errors.js";
 
-function extractCsvInput(req: Request): Buffer | string {
+async function extractCsvInput(req: Request): Promise<{
+  input: Readable | Buffer | string;
+  cleanup: () => Promise<void>;
+}> {
   if (req.file) {
-    const name = (req.file.originalname || "").toLowerCase();
-    const mime = (req.file.mimetype || "").toLowerCase();
-    if (
-      name &&
-      !name.endsWith(".csv") &&
-      !name.endsWith(".txt")
-    ) {
-      throw new ValidationError("Only .csv files are permitted");
+    const filePath = req.file.path;
+    const cleanup = async () => {
+      if (filePath) {
+        await fs.promises.unlink(filePath).catch(() => {});
+      }
+    };
+
+    try {
+      const name = (req.file.originalname || "").toLowerCase();
+      const mime = (req.file.mimetype || "").toLowerCase();
+      if (name && !name.endsWith(".csv") && !name.endsWith(".txt")) {
+        throw new ValidationError("Only .csv files are permitted");
+      }
+      if (
+        mime &&
+        ![
+          "text/csv",
+          "application/csv",
+          "text/plain",
+          "application/vnd.ms-excel",
+          "application/octet-stream",
+        ].includes(mime)
+      ) {
+        throw new ValidationError(`Unsupported file MIME type: ${mime}`);
+      }
+
+      const input = filePath
+        ? fs.createReadStream(filePath)
+        : req.file.buffer;
+      return { input, cleanup };
+    } catch (err) {
+      await cleanup();
+      throw err;
     }
-    if (
-      mime &&
-      !["text/csv", "application/csv", "text/plain", "application/vnd.ms-excel"].includes(mime)
-    ) {
-      throw new ValidationError(`Unsupported file MIME type: ${mime}`);
-    }
-    return req.file.buffer;
   }
+
   const csvText = String(req.body?.csvText || "");
   if (!csvText.trim()) {
     throw new ValidationError("CSV file or csvText is required");
   }
-  return csvText;
+  return { input: csvText, cleanup: async () => {} };
 }
 
 function parseMapping(raw: unknown): Record<string, string> {
@@ -92,47 +116,54 @@ export function createContactsController(contactService: ContactService) {
     },
 
     async previewImport(req: Request, res: Response, next: NextFunction) {
+      let cleanup = async () => {};
       try {
-        const input = extractCsvInput(req);
+        const extracted = await extractCsvInput(req);
+        cleanup = extracted.cleanup;
         const mapping = parseMapping(req.body?.mapping);
         const updateExisting =
           req.body?.updateExisting === true ||
           req.body?.updateExisting === "true";
-        const preview = await contactService.previewImport(input, {
+        const preview = await contactService.previewImport(extracted.input, {
           mapping,
           updateExisting,
         });
         res.json({ success: true, preview });
       } catch (err) {
         next(err);
+      } finally {
+        await cleanup();
       }
     },
 
     async commitImport(req: Request, res: Response, next: NextFunction) {
+      let cleanup = async () => {};
       try {
-        const input = extractCsvInput(req);
+        const extracted = await extractCsvInput(req);
+        cleanup = extracted.cleanup;
         const mapping = parseMapping(req.body?.mapping);
         const updateExisting =
           req.body?.updateExisting === true ||
           req.body?.updateExisting === "true";
-        const result = await contactService.commitImport(input, {
+        const result = await contactService.commitImport(extracted.input, {
           mapping,
           updateExisting,
         });
         res.json({ success: true, result });
       } catch (err) {
         next(err);
+      } finally {
+        await cleanup();
       }
     },
 
     async errorReport(req: Request, res: Response, next: NextFunction) {
+      let cleanup = async () => {};
       try {
-        const csvText = String(req.body?.csvText || "");
-        if (!csvText.trim()) {
-          throw new ValidationError("csvText is required");
-        }
+        const extracted = await extractCsvInput(req);
+        cleanup = extracted.cleanup;
         const mapping = parseMapping(req.body?.mapping);
-        const preview = await contactService.previewImport(csvText, {
+        const preview = await contactService.previewImport(extracted.input, {
           mapping,
         });
         res.setHeader("Content-Type", "text/csv; charset=utf-8");
@@ -144,6 +175,8 @@ export function createContactsController(contactService: ContactService) {
         res.send(preview.errorReportCsv);
       } catch (err) {
         next(err);
+      } finally {
+        await cleanup();
       }
     },
   };

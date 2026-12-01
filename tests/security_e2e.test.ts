@@ -232,6 +232,47 @@ describe("Security, .env.job Isolation & Supertest E2E Dry Run", () => {
         .set("Cookie", cookie)
         .send({});
       expect(blockedImm.status).toBe(400);
+
+      // 10. Multipart FormData CSV upload > 2 MB succeeds via streaming temp file
+      const rowSample = "User Name,user@example.com,BigCompany,Backend Engineer,https://example.com/jobs/12345,https://linkedin.com/in/example\n";
+      const repeatCount = Math.ceil((2.3 * 1024 * 1024) / rowSample.length);
+      const bigCsvBuf = Buffer.from(
+        "name,email,company,role,job_url,linkedin_url\n" +
+          Array.from({ length: repeatCount }, (_, idx) =>
+            `User ${idx},user${idx}@example.com,BigCompany,Backend Engineer,https://example.com/jobs/${idx},https://linkedin.com/in/user${idx}\n`,
+          ).join(""),
+        "utf8",
+      );
+      expect(bigCsvBuf.length).toBeGreaterThan(2 * 1024 * 1024);
+
+      const bigPreview = await request(app)
+        .post("/api/contacts/import/preview")
+        .set("Cookie", cookie)
+        .attach("file", bigCsvBuf, {
+          filename: "large-contacts.csv",
+          contentType: "text/csv",
+        });
+      expect(bigPreview.status).toBe(200);
+      expect(bigPreview.body.preview.summary.totalRows).toBe(repeatCount);
+      expect(bigPreview.body.preview.summary.validRows).toBe(repeatCount);
+
+      const errReportRes = await request(app)
+        .post("/api/contacts/import/error-report")
+        .set("Cookie", cookie)
+        .attach("file", Buffer.from("name,email\nBad,not-an-email\n", "utf8"), {
+          filename: "errors.csv",
+          contentType: "text/csv",
+        });
+      expect(errReportRes.status).toBe(200);
+      expect(errReportRes.text).toContain("not-an-email");
+
+      // 11. Oversized JSON payload returns 413 PAYLOAD_TOO_LARGE cleanly
+      const hugeJson = await request(app)
+        .post("/api/contacts/import/preview")
+        .set("Cookie", cookie)
+        .send({ csvText: "a".repeat(2.2 * 1024 * 1024) });
+      expect(hugeJson.status).toBe(413);
+      expect(hugeJson.body.code).toBe("PAYLOAD_TOO_LARGE");
     } finally {
       if (prevEmailAccounts === undefined) delete process.env.EMAIL_ACCOUNTS;
       else process.env.EMAIL_ACCOUNTS = prevEmailAccounts;

@@ -282,6 +282,42 @@ export function createSecurityMiddleware(
       return;
     }
 
+    const errObj = err as { type?: string; status?: number; name?: string; code?: string; message?: string };
+    if (errObj?.type === "entity.too.large" || errObj?.status === 413 || errObj?.code === "LIMIT_FILE_SIZE") {
+      const msg =
+        errObj?.code === "LIMIT_FILE_SIZE"
+          ? "Uploaded file exceeds the 20 MB limit"
+          : "Request payload too large";
+      logger?.warn("http", msg, {
+        request_id: reqId,
+        error_code: "PAYLOAD_TOO_LARGE",
+        status: 413,
+        path: req.path,
+      });
+      res.status(413).json({
+        success: false,
+        error: msg,
+        code: "PAYLOAD_TOO_LARGE",
+      });
+      return;
+    }
+
+    if (errObj?.name === "MulterError") {
+      const msg = errObj.message || "File upload failed";
+      logger?.warn("http", msg, {
+        request_id: reqId,
+        error_code: "UPLOAD_ERROR",
+        status: 400,
+        path: req.path,
+      });
+      res.status(400).json({
+        success: false,
+        error: msg,
+        code: "UPLOAD_ERROR",
+      });
+      return;
+    }
+
     const message =
       err instanceof Error ? err.message : "Internal server error";
     logger?.error("http", "Unhandled server error", {
