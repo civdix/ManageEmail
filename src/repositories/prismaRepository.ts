@@ -167,6 +167,7 @@ export function createPrismaRepositories(
             }
           : undefined,
         orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+        take: 500,
       });
       return rows.map(mapContact);
     },
@@ -209,50 +210,63 @@ export function createPrismaRepositories(
       let inserted = 0;
       let updated = 0;
       const importedContactIds: number[] = [];
+      const CHUNK_SIZE = 1000;
 
-      await prisma.$transaction(async (tx) => {
-        for (const item of items) {
-          if (item.action === "update") {
-            const row = await tx.contact.upsert({
-              where: { email: item.email },
-              update: {
-                name: item.name,
-                company: item.company,
-                role: item.role,
-                jobUrl: item.job_url,
-                linkedinUrl: item.linkedin_url,
-              },
-              create: {
-                name: item.name,
-                email: item.email,
-                company: item.company,
-                role: item.role,
-                jobUrl: item.job_url,
-                linkedinUrl: item.linkedin_url,
-                source: "csv",
-                customFields: item.raw as any,
-              },
-            });
-            importedContactIds.push(row.id);
-            updated += 1;
-          } else {
-            const row = await tx.contact.create({
-              data: {
-                name: item.name,
-                email: item.email,
-                company: item.company,
-                role: item.role,
-                jobUrl: item.job_url,
-                linkedinUrl: item.linkedin_url,
-                source: "csv",
-                customFields: item.raw as any,
-              },
-            });
-            importedContactIds.push(row.id);
-            inserted += 1;
-          }
-        }
-      });
+      const insertItems = items.filter((i) => i.action !== "update");
+      const updateItems = items.filter((i) => i.action === "update");
+
+      for (let i = 0; i < insertItems.length; i += CHUNK_SIZE) {
+        const chunk = insertItems.slice(i, i + CHUNK_SIZE);
+        const created = await prisma.contact.createManyAndReturn({
+          data: chunk.map((item) => ({
+            name: item.name,
+            email: item.email,
+            company: item.company,
+            role: item.role,
+            jobUrl: item.job_url,
+            linkedinUrl: item.linkedin_url,
+            source: "csv",
+            customFields: item.raw as any,
+          })),
+          skipDuplicates: true,
+          select: { id: true },
+        });
+        for (const r of created) importedContactIds.push(r.id);
+        inserted += created.length;
+      }
+
+      for (let i = 0; i < updateItems.length; i += CHUNK_SIZE) {
+        const chunk = updateItems.slice(i, i + CHUNK_SIZE);
+        const emails = chunk.map((x) => x.email);
+        const names = chunk.map((x) => x.name);
+        const companies = chunk.map((x) => x.company);
+        const roles = chunk.map((x) => x.role);
+        const jobUrls = chunk.map((x) => x.job_url);
+        const linkedinUrls = chunk.map((x) => x.linkedin_url);
+
+        const updatedRows = await prisma.$queryRaw<Array<{ id: number }>>`
+          UPDATE contacts AS c
+          SET
+            name = v.name,
+            company = v.company,
+            role = v.role,
+            job_url = v.job_url,
+            linkedin_url = v.linkedin_url,
+            updated_at = NOW()
+          FROM unnest(
+            ${emails}::text[],
+            ${names}::text[],
+            ${companies}::text[],
+            ${roles}::text[],
+            ${jobUrls}::text[],
+            ${linkedinUrls}::text[]
+          ) AS v(email, name, company, role, job_url, linkedin_url)
+          WHERE c.email = v.email
+          RETURNING c.id
+        `;
+        for (const r of updatedRows) importedContactIds.push(r.id);
+        updated += updatedRows.length;
+      }
 
       return { inserted, updated, importedContactIds };
     },
@@ -615,31 +629,40 @@ export function createPrismaRepositories(
 
     async addContacts(campaignId, contactIds) {
       let added = 0;
-      await prisma.$transaction(async (tx) => {
-        for (const contactId of contactIds) {
-          const exists = await tx.contact.findUnique({
-            where: { id: contactId },
-            select: { id: true },
-          });
-          if (!exists) continue;
-          const dup = await tx.campaignContact.findUnique({
-            where: { campaignId_contactId: { campaignId, contactId } },
-          });
-          if (dup) continue;
-          await tx.campaignContact.create({
-            data: { campaignId, contactId, status: "QUEUED" },
-          });
-          await tx.emailEvent.create({
-            data: {
+      const CHUNK_SIZE = 1000;
+      const uniqueIds = Array.from(new Set(contactIds));
+
+      for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+        const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+        const validContacts = await prisma.contact.findMany({
+          where: { id: { in: chunk } },
+          select: { id: true },
+        });
+        const validIds = validContacts.map((c) => c.id);
+        if (validIds.length === 0) continue;
+
+        const created = await prisma.campaignContact.createManyAndReturn({
+          data: validIds.map((contactId) => ({
+            campaignId,
+            contactId,
+            status: "QUEUED",
+          })),
+          skipDuplicates: true,
+          select: { contactId: true },
+        });
+
+        if (created.length > 0) {
+          await prisma.emailEvent.createMany({
+            data: created.map((r) => ({
               campaignId,
-              contactId,
+              contactId: r.contactId,
               eventType: "queued",
               details: {},
-            },
+            })),
           });
-          added += 1;
+          added += created.length;
         }
-      });
+      }
       return added;
     },
 
@@ -712,31 +735,35 @@ export function createPrismaRepositories(
 
     async cancelPendingForCampaign(campaignId) {
       let count = 0;
-      await prisma.$transaction(async (tx) => {
-        const pendingMsgs = await tx.emailMessage.findMany({
-          where: { campaignId, status: { in: ["QUEUED", "SCHEDULED"] } },
-        });
-        await tx.campaignContact.updateMany({
-          where: { campaignId, status: { in: ["QUEUED", "SCHEDULED"] } },
-          data: { status: "CANCELLED" },
-        });
-        const upd = await tx.emailMessage.updateMany({
-          where: { campaignId, status: { in: ["QUEUED", "SCHEDULED"] } },
-          data: { status: "CANCELLED" },
-        });
-        count = upd.count;
-        for (const m of pendingMsgs) {
-          await tx.emailEvent.create({
-            data: {
-              emailMessageId: m.id,
-              campaignId,
-              contactId: m.contactId,
-              eventType: "cancelled",
-              details: { reason: "campaign_cancelled" },
-            },
+      await prisma.$transaction(
+        async (tx) => {
+          const pendingMsgs = await tx.emailMessage.findMany({
+            where: { campaignId, status: { in: ["QUEUED", "SCHEDULED"] } },
+            select: { id: true, contactId: true },
           });
-        }
-      });
+          await tx.campaignContact.updateMany({
+            where: { campaignId, status: { in: ["QUEUED", "SCHEDULED"] } },
+            data: { status: "CANCELLED" },
+          });
+          const upd = await tx.emailMessage.updateMany({
+            where: { campaignId, status: { in: ["QUEUED", "SCHEDULED"] } },
+            data: { status: "CANCELLED" },
+          });
+          count = upd.count;
+          if (pendingMsgs.length > 0) {
+            await tx.emailEvent.createMany({
+              data: pendingMsgs.map((m) => ({
+                emailMessageId: m.id,
+                campaignId,
+                contactId: m.contactId,
+                eventType: "cancelled",
+                details: { reason: "campaign_cancelled" },
+              })),
+            });
+          }
+        },
+        { maxWait: 10000, timeout: 60000 },
+      );
       return count;
     },
 
@@ -881,89 +908,144 @@ export function createPrismaRepositories(
       let scheduledCount = 0;
       let failedValidationCount = 0;
       const now = new Date();
+      const CHUNK_SIZE = 1000;
 
-      await prisma.$transaction(async (tx) => {
-        for (const item of input.invalid) {
-          await tx.campaignContact.update({
-            where: { id: item.campaignContactId },
-            data: {
-              status: "FAILED",
-              failedAt: now,
-              errorMessage: item.reason,
-            },
-          });
-          await tx.emailEvent.create({
-            data: {
-              campaignId: input.campaignId,
-              contactId: item.contactId,
-              eventType: "failed",
-              details: { reason: item.reason },
-            },
-          });
-          failedValidationCount += 1;
-        }
+      for (let i = 0; i < input.invalid.length; i += CHUNK_SIZE) {
+        const chunk = input.invalid.slice(i, i + CHUNK_SIZE);
+        const ids = chunk.map((c) => c.campaignContactId);
+        const reasons = chunk.map((c) => c.reason);
+        await prisma.$executeRaw`
+          UPDATE campaign_contacts AS cc
+          SET status = 'FAILED', failed_at = ${now}, error_message = v.reason, updated_at = NOW()
+          FROM unnest(${ids}::int[], ${reasons}::text[]) AS v(id, reason)
+          WHERE cc.id = v.id
+        `;
+        await prisma.emailEvent.createMany({
+          data: chunk.map((item) => ({
+            campaignId: input.campaignId,
+            contactId: item.contactId,
+            eventType: "failed",
+            details: { reason: item.reason },
+          })),
+        });
+        failedValidationCount += chunk.length;
+      }
 
-        for (const item of input.valid) {
-          const sendKey = `campaign:${input.campaignId}:contact:${item.contactId}`;
-          const existing = await tx.emailMessage.findUnique({
-            where: { sendKey },
-          });
-          if (
-            existing &&
-            ["SENDING", "SENT", "OPENED", "BOUNCED", "REPLIED"].includes(
-              existing.status,
-            )
-          ) {
-            continue;
-          }
-
-          await tx.campaignContact.update({
-            where: { id: item.campaignContactId },
-            data: {
-              status: "SCHEDULED",
-              scheduledAt: item.scheduledAt,
-              errorMessage: null,
-            },
-          });
-
-          const msg = existing
-            ? await tx.emailMessage.update({
-                where: { id: existing.id },
-                data: {
-                  subject: item.subject,
-                  body: item.body,
-                  scheduledAt: item.scheduledAt,
-                  status: "SCHEDULED",
-                  trackingId: existing.trackingId || item.trackingId,
-                },
-              })
-            : await tx.emailMessage.create({
-                data: {
-                  campaignId: input.campaignId,
-                  contactId: item.contactId,
-                  campaignContactId: item.campaignContactId,
-                  sendKey,
-                  trackingId: item.trackingId,
-                  recipient: item.email,
-                  subject: item.subject,
-                  body: item.body,
-                  status: "SCHEDULED",
-                  scheduledAt: item.scheduledAt,
-                },
-              });
-
-          await tx.emailEvent.create({
-            data: {
-              emailMessageId: msg.id,
-              campaignId: input.campaignId,
-              contactId: item.contactId,
-              eventType: "scheduled",
-              details: { scheduled_at: item.scheduledAt.toISOString() },
-            },
-          });
-          scheduledCount += 1;
-        }
+      const existingMsgs = await prisma.emailMessage.findMany({
+        where: { campaignId: input.campaignId },
+        select: { id: true, sendKey: true, status: true, trackingId: true },
       });
+      const existingBySendKey = new Map(
+        existingMsgs.map((m) => [m.sendKey, m]),
+      );
+
+      const eligibleValid = input.valid.filter((item) => {
+        const sendKey = `campaign:${input.campaignId}:contact:${item.contactId}`;
+        const existing = existingBySendKey.get(sendKey);
+        return !(
+          existing &&
+          ["SENDING", "SENT", "OPENED", "BOUNCED", "REPLIED"].includes(
+            existing.status,
+          )
+        );
+      });
+
+      const toInsert: typeof eligibleValid = [];
+      const toUpdate: Array<(typeof eligibleValid)[number] & { messageId: number; trackingId: string | null }> = [];
+      for (const item of eligibleValid) {
+        const sendKey = `campaign:${input.campaignId}:contact:${item.contactId}`;
+        const existing = existingBySendKey.get(sendKey);
+        if (existing) {
+          toUpdate.push({
+            ...item,
+            messageId: existing.id,
+            trackingId: existing.trackingId || item.trackingId,
+          });
+        } else {
+          toInsert.push(item);
+        }
+      }
+
+      for (let i = 0; i < eligibleValid.length; i += CHUNK_SIZE) {
+        const chunk = eligibleValid.slice(i, i + CHUNK_SIZE);
+        const ccIds = chunk.map((c) => c.campaignContactId);
+        const scheds = chunk.map((c) => c.scheduledAt);
+        await prisma.$executeRaw`
+          UPDATE campaign_contacts AS cc
+          SET status = 'SCHEDULED', scheduled_at = v.scheduled_at, error_message = NULL, updated_at = NOW()
+          FROM unnest(${ccIds}::int[], ${scheds}::timestamptz[]) AS v(id, scheduled_at)
+          WHERE cc.id = v.id
+        `;
+      }
+
+      for (let i = 0; i < toInsert.length; i += CHUNK_SIZE) {
+        const chunk = toInsert.slice(i, i + CHUNK_SIZE);
+        const createdMsgs = await prisma.emailMessage.createManyAndReturn({
+          data: chunk.map((item) => ({
+            campaignId: input.campaignId,
+            contactId: item.contactId,
+            campaignContactId: item.campaignContactId,
+            sendKey: `campaign:${input.campaignId}:contact:${item.contactId}`,
+            trackingId: item.trackingId,
+            recipient: item.email,
+            subject: item.subject,
+            body: item.body,
+            status: "SCHEDULED",
+            scheduledAt: item.scheduledAt,
+          })),
+          skipDuplicates: true,
+          select: { id: true, contactId: true, scheduledAt: true },
+        });
+        if (createdMsgs.length > 0) {
+          await prisma.emailEvent.createMany({
+            data: createdMsgs.map((m) => ({
+              emailMessageId: m.id,
+              campaignId: input.campaignId,
+              contactId: m.contactId,
+              eventType: "scheduled",
+              details: { scheduled_at: m.scheduledAt?.toISOString() ?? null },
+            })),
+          });
+          scheduledCount += createdMsgs.length;
+        }
+      }
+
+      for (let i = 0; i < toUpdate.length; i += CHUNK_SIZE) {
+        const chunk = toUpdate.slice(i, i + CHUNK_SIZE);
+        const msgIds = chunk.map((c) => c.messageId);
+        const subjects = chunk.map((c) => c.subject);
+        const bodies = chunk.map((c) => c.body);
+        const scheds = chunk.map((c) => c.scheduledAt);
+        const trackingIds = chunk.map((c) => c.trackingId ?? "");
+        await prisma.$executeRaw`
+          UPDATE email_messages AS em
+          SET
+            subject = v.subject,
+            body = v.body,
+            scheduled_at = v.scheduled_at,
+            status = 'SCHEDULED',
+            tracking_id = NULLIF(v.tracking_id, ''),
+            updated_at = NOW()
+          FROM unnest(
+            ${msgIds}::int[],
+            ${subjects}::text[],
+            ${bodies}::text[],
+            ${scheds}::timestamptz[],
+            ${trackingIds}::text[]
+          ) AS v(id, subject, body, scheduled_at, tracking_id)
+          WHERE em.id = v.id
+        `;
+        await prisma.emailEvent.createMany({
+          data: chunk.map((item) => ({
+            emailMessageId: item.messageId,
+            campaignId: input.campaignId,
+            contactId: item.contactId,
+            eventType: "scheduled",
+            details: { scheduled_at: item.scheduledAt.toISOString() },
+          })),
+        });
+        scheduledCount += chunk.length;
+      }
 
       return { scheduledCount, failedValidationCount };
     },
