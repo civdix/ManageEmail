@@ -163,52 +163,101 @@ function setupEventListeners() {
     });
   }
 
-  // Toggle navigation panels
-  if (navDashboard && navSenders) {
-    navDashboard.addEventListener("click", (e) => {
-      e.preventDefault();
-      navDashboard.classList.add("active");
-      navSenders.classList.remove("active");
+  // Toggle navigation panels (unified across Mailbox & Referral Outreach)
+  const navItems = document.querySelectorAll(".nav-item[data-page]");
+  const allPages = {
+    dashboard: dashboardPage,
+    senders: sendersPage,
+    "outreach-dashboard": document.getElementById("outreach-dashboard-page"),
+    campaigns: document.getElementById("campaigns-page"),
+    "campaign-detail": document.getElementById("campaign-detail-page"),
+    contacts: document.getElementById("contacts-page"),
+    "email-accounts": document.getElementById("email-accounts-page"),
+    "system-logs": document.getElementById("system-logs-page"),
+  };
+  const pageMeta = {
+    dashboard: {
+      title: "Email Plotter",
+      subtitle: "Monitor and read incoming inbox emails in real-time.",
+      showImapControls: true,
+    },
+    senders: {
+      title: "Sender Analytics",
+      subtitle: "Analyze and rank unique senders in your mailbox.",
+      showImapControls: false,
+    },
+    "outreach-dashboard": {
+      title: "Referral Outreach Dashboard",
+      subtitle: "Track campaigns, scheduled sends, opens detected, and replies.",
+      showImapControls: false,
+    },
+    campaigns: {
+      title: "Referral Campaigns",
+      subtitle: "Create, schedule, preview, and control personalized outreach campaigns.",
+      showImapControls: false,
+    },
+    "campaign-detail": {
+      title: "Campaign Details",
+      subtitle: "Inspect progress, queued contacts, events, errors, and replies.",
+      showImapControls: false,
+    },
+    contacts: {
+      title: "Outreach Contacts & CSV Import",
+      subtitle: "Upload, validate, deduplicate, and manage referral contacts.",
+      showImapControls: false,
+    },
+    "email-accounts": {
+      title: "Sending Email Accounts",
+      subtitle: "Manage Gmail OAuth 2.0 sending accounts configured via .env.job.",
+      showImapControls: false,
+    },
+    "system-logs": {
+      title: "System Logs",
+      subtitle: "Structured observability across campaigns, contacts, and accounts.",
+      showImapControls: false,
+    },
+  };
 
-      dashboardPage.style.display = "flex";
-      sendersPage.style.display = "none";
-
-      // Restore original top bar header
-      const h1 = document.querySelector(".header-title h1");
-      const subtitle = document.querySelector(".header-title .subtitle");
-      if (h1) h1.textContent = "Email Plotter";
-      if (subtitle)
-        subtitle.textContent =
-          "Monitor and read incoming inbox emails in real-time.";
-      if (refreshBtn) refreshBtn.style.display = "inline-flex";
-
-      // If empty, trigger auto sync
-      if (state.emails.length === 0) {
-        fetchEmails();
-      }
+  window.mailplotNavigate = function navigateToPage(pageName, detailId = null) {
+    Object.entries(allPages).forEach(([key, el]) => {
+      if (el) el.style.display = key === pageName ? "flex" : "none";
     });
-
-    navSenders.addEventListener("click", (e) => {
-      e.preventDefault();
-      navSenders.classList.add("active");
-      navDashboard.classList.remove("active");
-
-      sendersPage.style.display = "flex";
-      dashboardPage.style.display = "none";
-
-      // Update top bar title for analytics
-      const h1 = document.querySelector(".header-title h1");
-      const subtitle = document.querySelector(".header-title .subtitle");
-      if (h1) h1.textContent = "Sender Analytics";
-      if (subtitle)
-        subtitle.textContent =
-          "Analyze and rank unique senders in your mailbox.";
-      if (refreshBtn) refreshBtn.style.display = "none";
-
-      // Close drawer if it was open
-      closeDrawer();
+    navItems.forEach((item) => {
+      const target = item.getAttribute("data-page");
+      const active =
+        target === pageName ||
+        (pageName === "campaign-detail" && target === "campaigns");
+      item.classList.toggle("active", active);
     });
-  }
+    const meta = pageMeta[pageName] || pageMeta.dashboard;
+    const h1 = document.getElementById("page-title");
+    const subtitle = document.getElementById("page-subtitle");
+    if (h1) h1.textContent = meta.title;
+    if (subtitle) subtitle.textContent = meta.subtitle;
+    if (refreshBtn)
+      refreshBtn.style.display = meta.showImapControls ? "inline-flex" : "none";
+    const switcher = document.getElementById("imap-account-switcher");
+    if (switcher)
+      switcher.style.display = meta.showImapControls ? "inline-flex" : "none";
+
+    closeDrawer();
+    if (pageName === "dashboard" && state.emails.length === 0) {
+      fetchEmails();
+    }
+    window.dispatchEvent(
+      new CustomEvent("mailplot:pagechange", {
+        detail: { page: pageName, detailId },
+      }),
+    );
+  };
+
+  navItems.forEach((item) => {
+    item.addEventListener("click", (e) => {
+      e.preventDefault();
+      const page = item.getAttribute("data-page");
+      if (page) window.mailplotNavigate(page);
+    });
+  });
 
   // Trigger Sender Analytics
   if (fetchSendersBtn) {
@@ -269,6 +318,14 @@ async function loadAccounts() {
       throw new Error(json.error || "Failed to load accounts");
 
     accountSelect.innerHTML = "";
+    if (!json.accounts || json.accounts.length === 0) {
+      const option = document.createElement("option");
+      option.value = "";
+      option.textContent = "No IMAP accounts";
+      accountSelect.appendChild(option);
+      state.accountId = "";
+      return;
+    }
     json.accounts.forEach((account) => {
       const option = document.createElement("option");
       option.value = account.id;
@@ -1030,12 +1087,10 @@ async function blockDomain(event) {
   }
 }
 
-// Write HTML content directly to the iframe
+// Write HTML content directly to a sandboxed iframe to block email script execution
 function writeToIframe(htmlContent) {
-  const doc = emailIframe.contentDocument || emailIframe.contentWindow.document;
-  doc.open();
-  doc.write(htmlContent);
-  doc.close();
+  emailIframe.setAttribute("sandbox", "");
+  emailIframe.srcdoc = htmlContent;
 }
 
 // Show a loading indicator spinner inside the table
@@ -1202,7 +1257,7 @@ async function fetchSenders() {
             <td colspan="4" class="text-center">
                 <div class="spinner-container">
                     <div class="spinner"></div>
-                    <p>Scanning "${folder}" in batches of ${batchSize.toLocaleString()} emails...</p>
+                    <p>Scanning "${escapeHtml(folder)}" in batches of ${batchSize.toLocaleString()} emails...</p>
                 </div>
             </td>
         </tr>

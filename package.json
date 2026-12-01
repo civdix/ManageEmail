@@ -8,16 +8,48 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node server.js",
+    "dev": "npm run build && node server.js",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "lint:syntax": "node --check server.js && node --check fetchEmails.js && node --check public/app.js && node --check public/campaigns.js",
+    "db:generate": "npx prisma generate",
+    "db:migrate": "node prisma/run-prisma.mjs migrate dev",
+    "db:seed": "npx tsx prisma/seed.ts",
     "check-credentials": "node check-credentials.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "vitest run"
   },
   "dependencies": {
+    "@prisma/client": "^6.19.3",
+    "bcrypt": "^6.0.0",
+    "csv-parse": "^7.0.3",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
+    "express-rate-limit": "^8.7.5",
+    "googleapis": "^190.0.0",
+    "helmet": "^8.3.0",
     "imapflow": "^1.4.1",
     "mailparser": "^3.9.10",
     "multer": "^2.4.0",
-    "nodemailer": "^10.0.12"
+    "node-cron": "^4.6.0",
+    "nodemailer": "^10.0.12",
+    "pino": "^10.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/bcrypt": "^6.0.0",
+    "@types/express": "^5.0.6",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^26.6.11",
+    "@types/node-cron": "^3.0.11",
+    "@types/supertest": "^7.2.1",
+    "eslint": "^10.16.0",
+    "prisma": "^6.19.3",
+    "supertest": "^7.3.2",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
   }
 }

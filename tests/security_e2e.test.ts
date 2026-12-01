@@ -1,0 +1,240 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import request from "supertest";
+import { describe, expect, it } from "vitest";
+import { createApp } from "../server.js";
+import { loadJobConfig } from "../src/config/jobEnv.js";
+import { createInMemoryRepositories } from "../src/repositories/inMemoryRepository.js";
+import { decryptSecret, encryptSecret } from "../src/utils/crypto.js";
+
+describe("Security, .env.job Isolation & Supertest E2E Dry Run", () => {
+  it("isolates .env.job from .env EMAIL_ACCOUNTS", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mailplot-env-"));
+    fs.writeFileSync(
+      path.join(tmpDir, ".env"),
+      'EMAIL_ACCOUNTS=\'[["imap@gmail.com","app-pass","gmail"]]\'\n',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, ".env.job"),
+      "DRY_RUN=true\nAPP_AUTH_PASSWORD=secret-pass\nGOOGLE_CLIENT_ID=g-id\n",
+    );
+
+    const cfg = loadJobConfig({ cwd: tmpDir });
+    expect(cfg.jobEnvExists).toBe(true);
+    expect(cfg.dryRun).toBe(true);
+    expect(cfg.appAuthPassword).toBe("secret-pass");
+    expect(cfg.gmailClientId).toBe("g-id");
+    expect("EMAIL_ACCOUNTS" in cfg).toBe(false);
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("encrypts and decrypts OAuth credentials with AES-256-GCM", () => {
+    const key =
+      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const secret = { access_token: "acc-123", refresh_token: "ref-456" };
+    const encrypted = encryptSecret(secret, key);
+    expect(encrypted.includes("ref-456")).toBe(false);
+    expect(decryptSecret(encrypted, key)).toEqual(secret);
+  });
+
+  it("runs complete Supertest E2E DRY_RUN workflow with auth, Helmet, CSRF, Zod validation, and kill switch", async () => {
+    const prevEmailAccounts = process.env.EMAIL_ACCOUNTS;
+    process.env.EMAIL_ACCOUNTS = JSON.stringify([
+      ["inbox-only@gmail.com", "unused-app-pass", "gmail"],
+    ]);
+
+    const repos = createInMemoryRepositories();
+    const jobConfig = loadJobConfig({
+      overrides: {
+        NODE_ENV: "test",
+        DRY_RUN: "true",
+        APP_AUTH_PASSWORD: "test-dashboard-password",
+        TOKEN_ENCRYPTION_KEY:
+          "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+        DEFAULT_TIMEZONE: "Asia/Kolkata",
+      },
+    });
+
+    const { app, services } = await createApp({
+      jobConfig,
+      repos,
+      allowMissingImapAccounts: true,
+      quietLogs: true,
+    });
+
+    try {
+      // 1. Helmet headers + auth enforcement
+      const unauth = await request(app).get("/api/campaigns");
+      expect(unauth.status).toBe(401);
+      expect(unauth.headers["x-content-type-options"]).toBe("nosniff");
+
+      // 2. Login via bcrypt/timingSafeEqual -> signed HttpOnly cookie
+      const loginRes = await request(app)
+        .post("/api/auth/login")
+        .send({ password: "test-dashboard-password" });
+      expect(loginRes.status).toBe(200);
+      const cookie = loginRes.headers["set-cookie"][0].split(";")[0];
+
+      // 3. CSRF blocks mismatched Origin
+      const csrfRes = await request(app)
+        .post("/api/campaigns")
+        .set("Cookie", cookie)
+        .set("Origin", "https://evil.example.com")
+        .send({ name: "X" });
+      expect(csrfRes.status).toBe(403);
+
+      // 4. Zod rejects invalid campaign payload
+      const badCamp = await request(app)
+        .post("/api/campaigns")
+        .set("Cookie", cookie)
+        .send({ name: "" });
+      expect(badCamp.status).toBe(400);
+      expect(badCamp.body.code).toBe("VALIDATION_ERROR");
+
+      // 5. Email accounts list does NOT include .env EMAIL_ACCOUNTS
+      const accList = await request(app)
+        .get("/api/email-accounts")
+        .set("Cookie", cookie);
+      expect(accList.status).toBe(200);
+      expect(accList.body.accounts).toEqual([]);
+
+      const acc = await services.accountService.upsertOAuthAccount({
+        email: "outreach-job@gmail.com",
+        tokens: {
+          access_token: "secret-access",
+          refresh_token: "secret-refresh",
+          expiry_date: Date.now() + 3600_000,
+        },
+      });
+      const accListAfter = await request(app)
+        .get("/api/email-accounts")
+        .set("Cookie", cookie);
+      expect(JSON.stringify(accListAfter.body)).not.toContain("secret-refresh");
+
+      // 6. Import CSV via /api/contacts/import
+      const csvText =
+        "name,email,company,role,job_url\nRahul,rahul@tech.com,TechCorp,SDE,https://tech.com/j1\n";
+      const importRes = await request(app)
+        .post("/api/contacts/import")
+        .set("Cookie", cookie)
+        .send({ csvText });
+      expect(importRes.status).toBe(200);
+      expect(importRes.body.result.inserted).toBe(1);
+      const contactId = importRes.body.result.importedContactIds[0];
+
+      // 7. Create campaign, PATCH, preview, schedule, and run DRY_RUN sendWorker
+      const campRes = await request(app)
+        .post("/api/campaigns")
+        .set("Cookie", cookie)
+        .send({
+          name: "E2E Dry Run Campaign",
+          subject_template: "Referral for {{role}} at {{company}}",
+          body_template: "Hi {{name}}, link: {{job_url}}",
+          timezone: "UTC",
+          start_time: "00:00",
+          end_time: "23:59",
+          days_of_week: [0, 1, 2, 3, 4, 5, 6],
+          min_interval_seconds: 0,
+          max_interval_seconds: 0,
+          account_ids: [acc.id],
+          contact_ids: [contactId],
+        });
+      expect(campRes.status).toBe(201);
+      const campId = campRes.body.campaign.id;
+
+      const patchRes = await request(app)
+        .patch(`/api/campaigns/${campId}`)
+        .set("Cookie", cookie)
+        .send({ description: "Updated via PATCH" });
+      expect(patchRes.status).toBe(200);
+      expect(patchRes.body.campaign.description).toBe("Updated via PATCH");
+
+      const startRes = await request(app)
+        .post(`/api/campaigns/${campId}/start`)
+        .set("Cookie", cookie)
+        .send({ scheduleOnly: true });
+      expect(startRes.status).toBe(200);
+
+      await repos.campaigns.setStatus(campId, "RUNNING");
+      const wStats = await services.sendWorker.processDueJobs({
+        now: new Date(Date.now() + 60_000),
+      });
+      expect(wStats.sent).toBe(1);
+      expect(wStats.dryRun).toBe(true);
+
+      const messagesRes = await request(app)
+        .get(`/api/campaigns/${campId}/messages`)
+        .set("Cookie", cookie);
+      expect(messagesRes.status).toBe(200);
+      expect(messagesRes.body.messages[0].isDryRun).toBe(true);
+
+      const msgId = messagesRes.body.messages[0].id;
+      const msgThread = await request(app)
+        .get(`/api/email-messages/${msgId}/thread`)
+        .set("Cookie", cookie);
+      expect(msgThread.status).toBe(200);
+      expect(msgThread.body.thread.dryRun).toBe(true);
+
+      const analyticsRes = await request(app)
+        .get(`/api/campaigns/${campId}/analytics`)
+        .set("Cookie", cookie);
+      expect(analyticsRes.status).toBe(200);
+      expect(analyticsRes.body.analytics.sent).toBe(1);
+
+      // 8. Immediate send sends only selected unsent contacts and skips already-sent
+      const extraCsv =
+        "name,email,company,role,job_url\n" +
+        "Extra One,extra1@tech.com,TechCorp,SDE,https://tech.com/j2\n" +
+        "Extra Two,extra2@tech.com,TechCorp,SDE,https://tech.com/j3\n";
+      const extraImport = await request(app)
+        .post("/api/contacts/import")
+        .set("Cookie", cookie)
+        .send({ csvText: extraCsv });
+      const [extra1Id, extra2Id] = extraImport.body.result.importedContactIds;
+
+      await request(app)
+        .post(`/api/campaigns/${campId}/contacts`)
+        .set("Cookie", cookie)
+        .send({ contact_ids: [extra1Id, extra2Id] });
+
+      const immSelected = await request(app)
+        .post(`/api/campaigns/${campId}/immediate-send?wait=true&delayMs=10`)
+        .set("Cookie", cookie)
+        .send({ contact_ids: [contactId, extra1Id] });
+      expect(immSelected.status).toBe(200);
+      expect(immSelected.body.queuedCount).toBe(1);
+      expect(immSelected.body.sent).toBe(1);
+
+      const immRemaining = await request(app)
+        .post(`/api/campaigns/${campId}/immediate-send?wait=true&delayMs=10`)
+        .set("Cookie", cookie)
+        .send({});
+      expect(immRemaining.status).toBe(200);
+      expect(immRemaining.body.sent).toBe(1);
+
+      const afterImmAnalytics = await request(app)
+        .get(`/api/campaigns/${campId}/analytics`)
+        .set("Cookie", cookie);
+      expect(afterImmAnalytics.body.analytics.sent).toBe(3);
+
+      // 9. Global kill switch blocks immediate send too
+      const killRes = await request(app)
+        .post("/api/system/kill-switch")
+        .set("Cookie", cookie)
+        .send({ active: true });
+      expect(killRes.status).toBe(200);
+      expect(killRes.body.killSwitchActive).toBe(true);
+
+      const blockedImm = await request(app)
+        .post(`/api/campaigns/${campId}/immediate-send`)
+        .set("Cookie", cookie)
+        .send({});
+      expect(blockedImm.status).toBe(400);
+    } finally {
+      if (prevEmailAccounts === undefined) delete process.env.EMAIL_ACCOUNTS;
+      else process.env.EMAIL_ACCOUNTS = prevEmailAccounts;
+    }
+  });
+});

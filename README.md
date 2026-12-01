@@ -4,10 +4,9 @@ Email Response Plotter is a local web application for viewing, searching, analyz
 
 ## Requirements
 
-- Node.js 18 or newer
-- An IMAP-enabled email account
-- An app password for each account
-- IMAP access enabled by the email provider
+- Node.js 22 or newer (required for built-in `node:sqlite` and `node:test`)
+- An IMAP-enabled email account and app password (for the Inbox viewer in `.env`)
+- Optional Google Cloud OAuth 2.0 credentials in `.env.job` (for Referral Outreach campaigns)
 
 Gmail accounts are recommended because the application is configured for Gmail's IMAP and SMTP services by default.
 
@@ -358,12 +357,41 @@ Exit codes:
 
 The command removes spaces from app-password values, so both `"abcd efgh ijkl mnop"` and `"abcdefghijklmnop"` work. Avoid sharing the command because the password appears in the terminal command history.
 
-Validate JavaScript syntax:
+Validate syntax, types, lint, and run the Vitest + Supertest suite:
 
 ```powershell
-node --check .\fetchEmails.js
-node --check .\server.js
-node --check .\public\app.js
+npm run typecheck
+npm run build
+npm run lint
+npm run lint:syntax
+npm test
 ```
 
-There is currently no automated test suite configured in `package.json`.
+## Referral Outreach & Email Campaigns (`.env.job`)
+
+MailPlot includes a TypeScript + PostgreSQL + Prisma referral outreach and campaign system kept strictly separate from `.env`:
+
+- **`.env`**: Used only by the original IMAP/SMTP Inbox viewer (`EMAIL_ACCOUNTS`, `PORT`).
+- **`.env.job`**: Used by all outreach jobs, PostgreSQL (`DATABASE_URL`), Google OAuth 2.0 (`googleapis`), `node-cron` workers, and `DRY_RUN` mode.
+
+Setup:
+
+1. Copy `.env.job.example` to `.env.job` and configure `DATABASE_URL` (PostgreSQL), `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, and `TOKEN_ENCRYPTION_KEY`.
+2. Keep `DRY_RUN=true` while testing to simulate the full pipeline without sending real emails.
+3. Run database setup and build:
+   ```powershell
+   npm run db:generate
+   npm run db:migrate
+   npm run db:seed
+   npm run build
+   ```
+
+Additional documentation:
+- [Tech Stack Plan](docs/TECH_STACK_PLAN.md)
+- [Architecture Audit](docs/ARCHITECTURE_AUDIT.md)
+- [Architecture Overview](docs/ARCHITECTURE.md)
+- [Database Schema](docs/DATABASE.md)
+- [Gmail OAuth Setup](docs/GMAIL.md)
+- [Campaigns, Dry-Run & Recovery](docs/CAMPAIGNS.md)
+- [Deployment Guide](docs/DEPLOYMENT.md)
+- [Security Hardening](docs/SECURITY.md)

@@ -1,0 +1,456 @@
+import type {
+  IAccountRepository,
+  ICampaignRepository,
+  IContactRepository,
+  IMessageRepository,
+  ISystemRepository,
+} from "../repositories/interfaces.js";
+import type { CampaignRecord, SanitizedEmailAccount } from "../types/domain.js";
+import type { AppLogger } from "../utils/logger.js";
+import { NotFoundError, ValidationError } from "../utils/errors.js";
+import { renderEmailTemplate } from "./templateService.js";
+import type { SchedulerService } from "./schedulerService.js";
+import { isValidTimeZone, parseTimeHm } from "./schedulerService.js";
+
+function toClientCampaign(
+  c: CampaignRecord,
+  stats: Awaited<ReturnType<ICampaignRepository["getStats"]>>,
+  accounts: SanitizedEmailAccount[],
+) {
+  return {
+    id: c.id,
+    name: c.name,
+    description: c.description,
+    subject_template: c.subjectTemplate,
+    body_template: c.bodyTemplate,
+    status: c.status,
+    timezone: c.timezone,
+    start_date: c.startDate,
+    start_time: c.startTime,
+    end_time: c.endTime,
+    days_of_week: c.daysOfWeek,
+    daily_limit: c.dailyLimit,
+    min_interval_seconds: c.minIntervalSeconds,
+    max_interval_seconds: c.maxIntervalSeconds,
+    open_tracking_enabled: c.openTrackingEnabled,
+    last_error: c.lastError,
+    created_at: c.createdAt.toISOString(),
+    updated_at: c.updatedAt.toISOString(),
+    stats,
+    accounts,
+  };
+}
+
+export function createCampaignService(
+  repos: {
+    campaigns: ICampaignRepository;
+    contacts: IContactRepository;
+    accounts: IAccountRepository;
+    messages: IMessageRepository;
+    system: ISystemRepository;
+  },
+  schedulerService: SchedulerService,
+  sanitizeAccount: (acc: any) => SanitizedEmailAccount,
+  logger?: AppLogger,
+) {
+  async function hydrateCampaign(c: CampaignRecord) {
+    const [stats, accs] = await Promise.all([
+      repos.campaigns.getStats(c.id),
+      repos.campaigns.getAccounts(c.id),
+    ]);
+    return toClientCampaign(c, stats, accs.map(sanitizeAccount));
+  }
+
+  return {
+    async listCampaigns() {
+      const list = await repos.campaigns.findAll();
+      return Promise.all(list.map(hydrateCampaign));
+    },
+
+    async getCampaignById(campaignId: number) {
+      const c = await repos.campaigns.findById(campaignId);
+      if (!c) return null;
+      return hydrateCampaign(c);
+    },
+
+    async createCampaign(input: {
+      name: string;
+      description?: string;
+      subject_template?: string;
+      body_template?: string;
+      timezone?: string;
+      start_date?: string | null;
+      start_time?: string;
+      end_time?: string;
+      days_of_week?: number[];
+      daily_limit?: number;
+      min_interval_seconds?: number;
+      max_interval_seconds?: number;
+      open_tracking_enabled?: boolean;
+      account_ids?: number[];
+      contact_ids?: number[];
+    }) {
+      const created = await repos.campaigns.create({
+        name: input.name,
+        description: input.description ?? "",
+        subjectTemplate: input.subject_template ?? "",
+        bodyTemplate: input.body_template ?? "",
+        timezone: input.timezone ?? "Asia/Kolkata",
+        startDate: input.start_date ?? null,
+        startTime: input.start_time ?? "09:00",
+        endTime: input.end_time ?? "18:00",
+        daysOfWeek: input.days_of_week ?? [1, 2, 3, 4, 5],
+        dailyLimit: input.daily_limit ?? 50,
+        minIntervalSeconds: input.min_interval_seconds ?? 480,
+        maxIntervalSeconds: input.max_interval_seconds ?? 1020,
+        openTrackingEnabled: Boolean(input.open_tracking_enabled),
+        accountIds: input.account_ids,
+        contactIds: input.contact_ids,
+      });
+      logger?.info("campaigns", "Created campaign", {
+        operation: "create_campaign",
+        campaign_id: created.id,
+      });
+      return hydrateCampaign(created);
+    },
+
+    async updateCampaign(
+      campaignId: number,
+      input: Partial<{
+        name: string;
+        description: string;
+        subject_template: string;
+        body_template: string;
+        timezone: string;
+        start_date: string | null;
+        start_time: string;
+        end_time: string;
+        days_of_week: number[];
+        daily_limit: number;
+        min_interval_seconds: number;
+        max_interval_seconds: number;
+        open_tracking_enabled: boolean;
+        account_ids: number[];
+      }>,
+    ) {
+      const existing = await repos.campaigns.findById(campaignId);
+      if (!existing) throw new NotFoundError("Campaign not found");
+      if (existing.status === "RUNNING") {
+        throw new ValidationError(
+          "Pause the campaign before editing configuration",
+        );
+      }
+
+      const nextTz = input.timezone ?? existing.timezone;
+      if (!isValidTimeZone(nextTz)) {
+        throw new ValidationError(`Invalid timezone: ${nextTz}`);
+      }
+      const nextStart = input.start_time ?? existing.startTime;
+      const nextEnd = input.end_time ?? existing.endTime;
+      const sHm = parseTimeHm(nextStart);
+      const eHm = parseTimeHm(nextEnd);
+      if (eHm.hour * 60 + eHm.minute <= sHm.hour * 60 + sHm.minute) {
+        throw new ValidationError("End time must be later than start time");
+      }
+
+      const minI = input.min_interval_seconds ?? existing.minIntervalSeconds;
+      const maxI = input.max_interval_seconds ?? existing.maxIntervalSeconds;
+      if (maxI < minI) {
+        throw new ValidationError(
+          "max_interval_seconds must be >= min_interval_seconds",
+        );
+      }
+
+      const updated = await repos.campaigns.update(campaignId, {
+        name: input.name,
+        description: input.description,
+        subjectTemplate: input.subject_template,
+        bodyTemplate: input.body_template,
+        timezone: input.timezone,
+        startDate: input.start_date,
+        startTime: input.start_time,
+        endTime: input.end_time,
+        daysOfWeek: input.days_of_week,
+        dailyLimit: input.daily_limit,
+        minIntervalSeconds: input.min_interval_seconds,
+        maxIntervalSeconds: input.max_interval_seconds,
+        openTrackingEnabled: input.open_tracking_enabled,
+        accountIds: input.account_ids,
+      });
+
+      logger?.info("campaigns", "Updated campaign", {
+        operation: "update_campaign",
+        campaign_id: updated.id,
+      });
+      return hydrateCampaign(updated);
+    },
+
+    async addContactsToCampaign(campaignId: number, contactIds: number[]) {
+      const campaign = await repos.campaigns.findById(campaignId);
+      if (!campaign) throw new NotFoundError("Campaign not found");
+      const added = await repos.campaigns.addContacts(campaign.id, contactIds);
+      logger?.info("campaigns", "Added contacts to campaign", {
+        operation: "add_contacts",
+        campaign_id: campaign.id,
+        added,
+      });
+      return { added, campaign: await hydrateCampaign(campaign) };
+    },
+
+    async previewCampaignEmail(
+      campaignId: number,
+      contactId?: number,
+      overrides: { subject_template?: string; body_template?: string } = {},
+    ) {
+      const campaign = await repos.campaigns.findById(campaignId);
+      if (!campaign) throw new NotFoundError("Campaign not found");
+
+      const contact = contactId
+        ? await repos.contacts.findById(contactId)
+        : await repos.campaigns.getFirstContact(campaign.id);
+      if (!contact) {
+        throw new ValidationError("No contact available to preview");
+      }
+
+      const rendered = renderEmailTemplate(
+        overrides.subject_template ?? campaign.subjectTemplate,
+        overrides.body_template ?? campaign.bodyTemplate,
+        contact as unknown as Record<string, unknown>,
+      );
+
+      return { contact, ...rendered };
+    },
+
+    async startCampaign(
+      campaignId: number,
+      options: { scheduleOnly?: boolean; now?: Date } = {},
+    ) {
+      const campaign = await repos.campaigns.findById(campaignId);
+      if (!campaign) throw new NotFoundError("Campaign not found");
+      if (!["DRAFT", "SCHEDULED", "PAUSED"].includes(campaign.status)) {
+        throw new ValidationError(
+          `Cannot start campaign from status ${campaign.status}`,
+        );
+      }
+      if (!campaign.subjectTemplate.trim() || !campaign.bodyTemplate.trim()) {
+        throw new ValidationError(
+          "Campaign subject and body templates are required",
+        );
+      }
+
+      const contactCount = await repos.campaigns.getContactCount(campaign.id);
+      if (contactCount === 0) {
+        throw new ValidationError(
+          "Add at least one contact before starting the campaign",
+        );
+      }
+
+      const scheduleResult = await schedulerService.scheduleCampaign(
+        campaign.id,
+        { now: options.now },
+      );
+      const nextStatus = options.scheduleOnly ? "SCHEDULED" : "RUNNING";
+      const updated = await repos.campaigns.setStatus(campaign.id, nextStatus);
+
+      logger?.info("campaigns", `Campaign transitioned to ${nextStatus}`, {
+        operation: "start_campaign",
+        campaign_id: campaign.id,
+        ...scheduleResult,
+      });
+
+      return {
+        campaign: await hydrateCampaign(updated),
+        ...scheduleResult,
+      };
+    },
+
+    async pauseCampaign(campaignId: number) {
+      const campaign = await repos.campaigns.findById(campaignId);
+      if (!campaign) throw new NotFoundError("Campaign not found");
+      if (!["RUNNING", "SCHEDULED"].includes(campaign.status)) {
+        throw new ValidationError(
+          `Cannot pause campaign in status ${campaign.status}`,
+        );
+      }
+      const updated = await repos.campaigns.setStatus(campaign.id, "PAUSED");
+      logger?.info("campaigns", "Campaign paused", {
+        operation: "pause_campaign",
+        campaign_id: campaign.id,
+      });
+      return hydrateCampaign(updated);
+    },
+
+    async resumeCampaign(campaignId: number, options: { now?: Date } = {}) {
+      const campaign = await repos.campaigns.findById(campaignId);
+      if (!campaign) throw new NotFoundError("Campaign not found");
+      if (campaign.status !== "PAUSED") {
+        throw new ValidationError(
+          `Cannot resume campaign in status ${campaign.status}`,
+        );
+      }
+      const scheduleResult = await schedulerService.scheduleCampaign(
+        campaign.id,
+        { now: options.now },
+      );
+      const updated = await repos.campaigns.setStatus(campaign.id, "RUNNING");
+      logger?.info("campaigns", "Campaign resumed", {
+        operation: "resume_campaign",
+        campaign_id: campaign.id,
+        ...scheduleResult,
+      });
+      return {
+        campaign: await hydrateCampaign(updated),
+        ...scheduleResult,
+      };
+    },
+
+    async cancelCampaign(campaignId: number) {
+      const campaign = await repos.campaigns.findById(campaignId);
+      if (!campaign) throw new NotFoundError("Campaign not found");
+      if (["COMPLETED", "CANCELLED"].includes(campaign.status)) {
+        throw new ValidationError(`Campaign is already ${campaign.status}`);
+      }
+      await repos.campaigns.setStatus(campaign.id, "CANCELLED");
+      await repos.campaigns.cancelPendingForCampaign(campaign.id);
+      logger?.info("campaigns", "Campaign cancelled", {
+        operation: "cancel_campaign",
+        campaign_id: campaign.id,
+      });
+      return hydrateCampaign((await repos.campaigns.findById(campaign.id))!);
+    },
+
+    async cancelCampaignContact(campaignId: number, contactId: number) {
+      await repos.campaigns.cancelContact(campaignId, contactId);
+      return { cancelled: true };
+    },
+
+    async duplicateCampaign(campaignId: number) {
+      const src = await repos.campaigns.findById(campaignId);
+      if (!src) throw new NotFoundError("Campaign not found");
+      const [accounts, contacts] = await Promise.all([
+        repos.campaigns.getAccounts(src.id),
+        repos.campaigns.getContactsWithMessages(src.id),
+      ]);
+      return this.createCampaign({
+        name: `${src.name} (Copy)`,
+        description: src.description,
+        subject_template: src.subjectTemplate,
+        body_template: src.bodyTemplate,
+        timezone: src.timezone,
+        start_date: src.startDate,
+        start_time: src.startTime,
+        end_time: src.endTime,
+        days_of_week: src.daysOfWeek,
+        daily_limit: src.dailyLimit,
+        min_interval_seconds: src.minIntervalSeconds,
+        max_interval_seconds: src.maxIntervalSeconds,
+        open_tracking_enabled: src.openTrackingEnabled,
+        account_ids: accounts.map((a) => a.id),
+        contact_ids: contacts.map((c) => c.id),
+      });
+    },
+
+    async deleteCampaign(campaignId: number) {
+      const src = await repos.campaigns.findById(campaignId);
+      if (!src) throw new NotFoundError("Campaign not found");
+      if (src.status === "RUNNING") {
+        throw new ValidationError(
+          "Pause or cancel a running campaign before deleting it",
+        );
+      }
+      await repos.campaigns.delete(src.id);
+      logger?.info("campaigns", "Deleted campaign", {
+        operation: "delete_campaign",
+        campaign_id: src.id,
+      });
+      return { deleted: true };
+    },
+
+    async getCampaignDetails(campaignId: number) {
+      const campaign = await this.getCampaignById(campaignId);
+      if (!campaign) return null;
+      const [contacts, rawEvents] = await Promise.all([
+        repos.campaigns.getContactsWithMessages(campaign.id),
+        repos.campaigns.getEvents(campaign.id, 200),
+      ]);
+      const events = rawEvents.map((e) => ({
+        id: e.id,
+        email_message_id: e.emailMessageId,
+        campaign_id: e.campaignId,
+        contact_id: e.contactId,
+        email_account_id: e.emailAccountId,
+        event_type: e.eventType,
+        details: JSON.stringify(e.details),
+        created_at: e.createdAt.toISOString(),
+        contact_email: e.contact_email,
+        contact_name: e.contact_name,
+      }));
+      const errors = contacts.filter(
+        (c) =>
+          c.campaign_status === "FAILED" || c.campaign_status === "BOUNCED",
+      );
+      const replies = contacts.filter((c) => c.campaign_status === "REPLIED");
+
+      return { campaign, contacts, events, errors, replies };
+    },
+
+    async getCampaignMessages(campaignId: number) {
+      const camp = await repos.campaigns.findById(campaignId);
+      if (!camp) throw new NotFoundError("Campaign not found");
+      return repos.messages.findByCampaign(campaignId);
+    },
+
+    async getCampaignEvents(campaignId: number) {
+      const camp = await repos.campaigns.findById(campaignId);
+      if (!camp) throw new NotFoundError("Campaign not found");
+      return repos.campaigns.getEvents(campaignId, 500);
+    },
+
+    async getCampaignAnalytics(campaignId: number) {
+      const camp = await repos.campaigns.findById(campaignId);
+      if (!camp) throw new NotFoundError("Campaign not found");
+      return repos.campaigns.getStats(campaignId);
+    },
+
+    async getDashboardOverview() {
+      const campaigns = await this.listCampaigns();
+      const totals = campaigns.reduce(
+        (acc, c) => {
+          acc.contacts += c.stats.total_contacts;
+          acc.queued += c.stats.queued;
+          acc.scheduled += c.stats.scheduled;
+          acc.sent += c.stats.sent;
+          acc.failed += c.stats.failed;
+          acc.bounced += c.stats.bounced;
+          acc.open_detected += c.stats.open_detected;
+          acc.replies += c.stats.replies;
+          return acc;
+        },
+        {
+          contacts: 0,
+          queued: 0,
+          scheduled: 0,
+          sent: 0,
+          failed: 0,
+          bounced: 0,
+          open_detected: 0,
+          replies: 0,
+        },
+      );
+      const [uniqueList, allAccounts, killSwitchActive] = await Promise.all([
+        repos.contacts.findUnique(""),
+        repos.accounts.findAll(),
+        repos.system.isKillSwitchActive(),
+      ]);
+      return {
+        totals,
+        uniqueContacts: uniqueList.length,
+        activeAccounts: allAccounts.filter((a) => a.status === "ACTIVE").length,
+        killSwitchActive,
+        campaigns,
+      };
+    },
+  };
+}
+
+export type CampaignService = ReturnType<typeof createCampaignService>;

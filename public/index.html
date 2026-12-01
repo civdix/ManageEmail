@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Email Response Plotter & Viewer</title>
+    <title>MailPlot — Inbox & Referral Outreach</title>
     <!-- Google Fonts - Inter -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -23,16 +23,39 @@
                 <h2>MailPlot</h2>
             </div>
             <nav class="nav-menu">
-                <a href="#" class="nav-item active" id="nav-dashboard">
-                    <i class="fa-solid fa-chart-line"></i>
-                    <span>Dashboard</span>
+                <div class="nav-section-label">Mailbox</div>
+                <a href="#" class="nav-item active" id="nav-dashboard" data-page="dashboard">
+                    <i class="fa-solid fa-inbox"></i>
+                    <span>Inbox</span>
                 </a>
-                <a href="#" class="nav-item" id="nav-senders">
+                <a href="#" class="nav-item" id="nav-senders" data-page="senders">
                     <i class="fa-solid fa-users"></i>
                     <span>Sender Analytics</span>
                 </a>
+
+                <div class="nav-section-label">Referral Outreach</div>
+                <a href="#" class="nav-item" id="nav-outreach-dashboard" data-page="outreach-dashboard">
+                    <i class="fa-solid fa-chart-line"></i>
+                    <span>Outreach Dashboard</span>
+                </a>
+                <a href="#" class="nav-item" id="nav-campaigns" data-page="campaigns">
+                    <i class="fa-solid fa-paper-plane"></i>
+                    <span>Campaigns</span>
+                </a>
+                <a href="#" class="nav-item" id="nav-contacts" data-page="contacts">
+                    <i class="fa-solid fa-address-book"></i>
+                    <span>Contacts & CSV</span>
+                </a>
+                <a href="#" class="nav-item" id="nav-email-accounts" data-page="email-accounts">
+                    <i class="fa-solid fa-at"></i>
+                    <span>Sending Accounts</span>
+                </a>
+                <a href="#" class="nav-item" id="nav-system-logs" data-page="system-logs">
+                    <i class="fa-solid fa-terminal"></i>
+                    <span>System Logs</span>
+                </a>
             </nav>
-            
+
             <!-- Sidebar Stats Widgets -->
             <div class="sidebar-stats">
                 <div class="sidebar-stat-card">
@@ -68,27 +91,44 @@
                 <i class="fa-solid fa-circle-user avatar"></i>
                 <div class="user-info">
                     <span class="user-name">User Dashboard</span>
-                    <span class="user-email">Active Session</span>
+                    <span class="user-email" id="system-mode-label">Active Session</span>
                 </div>
             </div>
         </aside>
 
         <!-- Main Content Area -->
         <main class="main-content">
+            <div id="kill-switch-banner" class="kill-switch-banner" style="display: none;">
+                <div>
+                    <i class="fa-solid fa-octagon-exclamation"></i>
+                    <strong>GLOBAL KILL SWITCH ACTIVE:</strong> All automated campaign sending is stopped.
+                </div>
+                <button id="clear-kill-switch-btn" class="btn btn-secondary" type="button">Re-enable Sending</button>
+            </div>
+
             <header class="top-bar">
                 <div class="header-title">
-                    <h1>Email Plotter</h1>
-                    <p class="subtitle">Monitor and read incoming inbox emails in real-time.</p>
+                    <h1 id="page-title">Email Plotter</h1>
+                    <p class="subtitle" id="page-subtitle">Monitor and read incoming inbox emails in real-time.</p>
                 </div>
-                <div class="account-switcher">
-                    <i class="fa-solid fa-user-check"></i>
-                    <select id="account-select" aria-label="Email account"></select>
-                </div>
-                <div class="actions-bar">
-                    <button id="refresh-btn" class="btn btn-primary">
-                        <i class="fa-solid fa-arrows-rotate"></i>
-                        <span>Sync Inbox</span>
+                <div class="top-bar-controls">
+                    <span id="dry-run-badge" class="mode-badge dry-run" style="display: none;">
+                        <i class="fa-solid fa-flask"></i> DRY RUN
+                    </span>
+                    <button id="global-stop-btn" class="btn btn-danger kill-btn" type="button" title="Immediately stop all campaign sending">
+                        <i class="fa-solid fa-hand"></i>
+                        <span>STOP ALL SENDING</span>
                     </button>
+                    <div class="account-switcher" id="imap-account-switcher">
+                        <i class="fa-solid fa-user-check"></i>
+                        <select id="account-select" aria-label="Email account"></select>
+                    </div>
+                    <div class="actions-bar">
+                        <button id="refresh-btn" class="btn btn-primary">
+                            <i class="fa-solid fa-arrows-rotate"></i>
+                            <span>Sync Inbox</span>
+                        </button>
+                    </div>
                 </div>
             </header>
 
@@ -174,7 +214,6 @@
                             </tr>
                         </thead>
                         <tbody id="emails-tbody">
-                            <!-- Loading indicator -->
                             <tr class="table-loading-row">
                                 <td colspan="5" class="text-center">
                                     <div class="spinner-container">
@@ -241,6 +280,318 @@
                     </table>
                 </div>
             </section>
+
+            <!-- Outreach Dashboard Section -->
+            <section class="outreach-section" id="outreach-dashboard-page" style="display: none;">
+                <div class="metrics-grid" id="outreach-metrics-grid">
+                    <div class="metric-card"><span class="metric-label">Contacts</span><strong id="m-contacts">0</strong></div>
+                    <div class="metric-card"><span class="metric-label">Queued</span><strong id="m-queued">0</strong></div>
+                    <div class="metric-card"><span class="metric-label">Scheduled</span><strong id="m-scheduled">0</strong></div>
+                    <div class="metric-card"><span class="metric-label">Sent</span><strong id="m-sent">0</strong></div>
+                    <div class="metric-card"><span class="metric-label">Failed</span><strong id="m-failed">0</strong></div>
+                    <div class="metric-card"><span class="metric-label">Bounced</span><strong id="m-bounced">0</strong></div>
+                    <div class="metric-card" title="Optional pixel load only; does not prove a human read the email">
+                        <span class="metric-label">Open detected <i class="fa-regular fa-circle-question"></i></span>
+                        <strong id="m-opened">0</strong>
+                    </div>
+                    <div class="metric-card highlight"><span class="metric-label">Replies</span><strong id="m-replies">0</strong></div>
+                </div>
+
+                <div class="content-card">
+                    <div class="table-header">
+                        <h2>Campaign Progress Overview</h2>
+                        <div class="table-actions">
+                            <button id="dash-new-campaign-btn" class="btn btn-primary" type="button">
+                                <i class="fa-solid fa-plus"></i><span>New Campaign</span>
+                            </button>
+                            <button id="dash-import-csv-btn" class="btn btn-secondary" type="button">
+                                <i class="fa-solid fa-file-csv"></i><span>Import CSV</span>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="table-wrapper">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Campaign</th>
+                                    <th>Status</th>
+                                    <th>Contacts</th>
+                                    <th>Sent</th>
+                                    <th>Remaining</th>
+                                    <th>Replies</th>
+                                    <th>Open detected</th>
+                                    <th>Failed</th>
+                                    <th>Progress</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="outreach-dashboard-tbody"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Campaigns List & Editor Section -->
+            <section class="outreach-section" id="campaigns-page" style="display: none;">
+                <div class="content-card">
+                    <div class="table-header">
+                        <h2>Referral Campaigns</h2>
+                        <div class="table-actions">
+                            <button id="create-campaign-btn" class="btn btn-primary" type="button">
+                                <i class="fa-solid fa-plus"></i><span>Create Campaign</span>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="table-wrapper">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Name</th>
+                                    <th>Status</th>
+                                    <th>Accounts</th>
+                                    <th>Daily Limit</th>
+                                    <th>Interval</th>
+                                    <th>Contacts</th>
+                                    <th>Sent / Replies</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="campaigns-tbody"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Campaign Detail Page -->
+            <section class="outreach-section" id="campaign-detail-page" style="display: none;">
+                <div class="content-card detail-card-pad">
+                    <div class="table-header">
+                        <div>
+                            <button id="back-to-campaigns-btn" class="btn btn-secondary" type="button">
+                                <i class="fa-solid fa-arrow-left"></i><span>Back</span>
+                            </button>
+                            <h2 id="cd-title" style="display:inline-block;margin-left:0.75rem;">Campaign</h2>
+                            <span id="cd-status-badge" class="status-pill" style="margin-left:0.5rem;">DRAFT</span>
+                        </div>
+                        <div class="table-actions" id="cd-actions"></div>
+                    </div>
+                    <div class="cd-summary-grid" id="cd-summary-grid"></div>
+                    <div class="cd-tabs">
+                        <button class="cd-tab-btn active" data-cd-tab="cd-contacts-panel">Contacts</button>
+                        <button class="cd-tab-btn" data-cd-tab="cd-assign-panel">Add Contacts</button>
+                        <button class="cd-tab-btn" data-cd-tab="cd-events-panel">Email Events</button>
+                        <button class="cd-tab-btn" data-cd-tab="cd-errors-panel">Errors</button>
+                        <button class="cd-tab-btn" data-cd-tab="cd-replies-panel">Replies</button>
+                    </div>
+                    <div id="cd-contacts-panel" class="cd-tab-panel active">
+                        <div class="table-wrapper">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th width="4%"><input type="checkbox" id="cd-contacts-select-all" aria-label="Select all unsent contacts"></th>
+                                        <th>Name</th>
+                                        <th>Email</th>
+                                        <th>Company</th>
+                                        <th>Status</th>
+                                        <th>Scheduled</th>
+                                        <th>Sent</th>
+                                        <th>Opened</th>
+                                        <th>Replied</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="cd-contacts-tbody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                    <div id="cd-assign-panel" class="cd-tab-panel">
+                        <div class="assign-bar">
+                            <p class="muted-note">Select imported contacts to queue in this campaign. Adding contacts never auto-sends.</p>
+                            <button id="cd-add-selected-contacts-btn" class="btn btn-primary" type="button">Add Selected to Campaign</button>
+                        </div>
+                        <div class="table-wrapper">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th width="4%"><input type="checkbox" id="cd-assign-select-all"></th>
+                                        <th>Name</th>
+                                        <th>Email</th>
+                                        <th>Company</th>
+                                        <th>Role</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="cd-assign-tbody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                    <div id="cd-events-panel" class="cd-tab-panel">
+                        <div class="table-wrapper">
+                            <table>
+                                <thead>
+                                    <tr><th>Time</th><th>Event</th><th>Contact</th><th>Details</th></tr>
+                                </thead>
+                                <tbody id="cd-events-tbody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                    <div id="cd-errors-panel" class="cd-tab-panel">
+                        <div class="table-wrapper">
+                            <table>
+                                <thead>
+                                    <tr><th>Contact</th><th>Email</th><th>Status</th><th>Error</th></tr>
+                                </thead>
+                                <tbody id="cd-errors-tbody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                    <div id="cd-replies-panel" class="cd-tab-panel">
+                        <div class="table-wrapper">
+                            <table>
+                                <thead>
+                                    <tr><th>Contact</th><th>Email</th><th>Replied At</th><th>Snippet</th><th>Thread ID</th></tr>
+                                </thead>
+                                <tbody id="cd-replies-tbody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Contacts & CSV Import Section -->
+            <section class="outreach-section" id="contacts-page" style="display: none;">
+                <div class="content-card csv-card" id="csv-import-card">
+                    <div class="table-header">
+                        <h2>CSV Contact Import (Separate from Sending)</h2>
+                        <div class="table-actions">
+                            <input type="file" id="csv-file-input" accept=".csv,text/csv">
+                            <label class="inline-check"><input type="checkbox" id="csv-update-existing"> Update existing contacts</label>
+                            <button id="csv-preview-btn" class="btn btn-secondary" type="button">Preview CSV</button>
+                            <button id="csv-commit-btn" class="btn btn-primary" type="button" disabled>Import Valid Rows</button>
+                            <button id="csv-download-errors-btn" class="btn btn-secondary" type="button" disabled>Download Error Report</button>
+                        </div>
+                    </div>
+                    <div id="csv-preview-area" class="csv-preview-area" style="display: none;"></div>
+                </div>
+
+                <div class="content-card">
+                    <div class="table-header">
+                        <h2>Outreach Contacts</h2>
+                        <div class="table-actions">
+                            <div class="select-box">
+                                <i class="fa-solid fa-filter select-icon"></i>
+                                <select id="contacts-status-filter">
+                                    <option value="ALL">All Statuses</option>
+                                    <option value="QUEUED">Queued</option>
+                                    <option value="SCHEDULED">Scheduled</option>
+                                    <option value="SENT">Sent</option>
+                                    <option value="OPENED">Opened</option>
+                                    <option value="REPLIED">Replied</option>
+                                    <option value="FAILED">Failed</option>
+                                    <option value="BOUNCED">Bounced</option>
+                                </select>
+                            </div>
+                            <div class="search-box">
+                                <i class="fa-solid fa-magnifying-glass search-icon"></i>
+                                <input type="text" id="contacts-search-input" placeholder="Search name, email, company, role...">
+                            </div>
+                            <button id="refresh-contacts-btn" class="btn btn-secondary" type="button">Refresh</button>
+                        </div>
+                    </div>
+                    <div class="table-wrapper">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Name</th>
+                                    <th>Email</th>
+                                    <th>Company</th>
+                                    <th>Role</th>
+                                    <th>Campaign</th>
+                                    <th>Status</th>
+                                    <th>Scheduled</th>
+                                    <th>Sent</th>
+                                    <th>Opened</th>
+                                    <th>Replied</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="outreach-contacts-tbody"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Sending Email Accounts Section (.env.job OAuth) -->
+            <section class="outreach-section" id="email-accounts-page" style="display: none;">
+                <div class="content-card">
+                    <div class="table-header">
+                        <div>
+                            <h2>Authorized Gmail Sending Accounts</h2>
+                            <p class="muted-note">Uses OAuth 2.0 credentials from <code>.env.job</code>. Existing <code>.env</code> IMAP accounts are never used for campaigns.</p>
+                        </div>
+                        <div class="table-actions">
+                            <button id="connect-gmail-btn" class="btn btn-primary" type="button">
+                                <i class="fa-brands fa-google"></i><span>Connect Gmail Account</span>
+                            </button>
+                        </div>
+                    </div>
+                    <div id="oauth-config-notice" class="notice-box" style="display: none;"></div>
+                    <div class="table-wrapper">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Email Address</th>
+                                    <th>Provider</th>
+                                    <th>Connection Status</th>
+                                    <th>Auth Status</th>
+                                    <th>Daily Limit</th>
+                                    <th>Sent Today</th>
+                                    <th>Remaining</th>
+                                    <th>Last Send</th>
+                                    <th>Last Error</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="outreach-accounts-tbody"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+
+            <!-- System Logs Section -->
+            <section class="outreach-section" id="system-logs-page" style="display: none;">
+                <div class="content-card">
+                    <div class="table-header">
+                        <h2>Observability & System Logs</h2>
+                        <div class="table-actions">
+                            <div class="select-box">
+                                <i class="fa-solid fa-layer-group select-icon"></i>
+                                <select id="logs-level-filter">
+                                    <option value="">All Levels</option>
+                                    <option value="info">Info</option>
+                                    <option value="warn">Warn</option>
+                                    <option value="error">Error</option>
+                                </select>
+                            </div>
+                            <button id="refresh-logs-btn" class="btn btn-secondary" type="button">Refresh Logs</button>
+                        </div>
+                    </div>
+                    <div class="table-wrapper">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Timestamp</th>
+                                    <th>Level</th>
+                                    <th>Component</th>
+                                    <th>Message</th>
+                                    <th>Trace IDs</th>
+                                    <th>Context</th>
+                                </tr>
+                            </thead>
+                            <tbody id="system-logs-tbody"></tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
         </main>
 
         <!-- Right Side Slide-Over Email Detail Drawer -->
@@ -303,23 +654,156 @@
                 </div>
             </form>
 
-            <!-- Tabs to switch between parsed HTML render and plain text -->
             <div class="drawer-tabs">
                 <button class="tab-btn active" data-tab="tab-html">HTML Format</button>
                 <button class="tab-btn" data-tab="tab-text">Text Format</button>
             </div>
 
             <div class="drawer-body">
-                <!-- HTML Preview Iframe for isolation -->
                 <div id="tab-html" class="tab-content active">
                     <div class="iframe-container">
-                        <iframe id="email-body-iframe" title="Email Body Content"></iframe>
+                        <iframe id="email-body-iframe" title="Email Body Content" sandbox=""></iframe>
                     </div>
                 </div>
-                <!-- Text Preview Container -->
                 <div id="tab-text" class="tab-content">
                     <pre id="email-body-text" class="raw-text-view"></pre>
                 </div>
+            </div>
+        </div>
+
+        <!-- Campaign Editor & Preview Modal -->
+        <div id="campaign-modal" class="modal-backdrop" style="display: none;">
+            <div class="modal-card modal-lg">
+                <div class="modal-header">
+                    <h2 id="cm-modal-title">Create Campaign</h2>
+                    <button id="cm-close-btn" class="close-btn" type="button"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <form id="campaign-form" class="modal-body">
+                    <input type="hidden" id="cm-id">
+                    <div class="form-grid-2">
+                        <div class="form-field">
+                            <label for="cm-name">Campaign Name</label>
+                            <input id="cm-name" type="text" placeholder="December SDE Referral Outreach" required>
+                        </div>
+                        <div class="form-field">
+                            <label for="cm-timezone">Timezone</label>
+                            <input id="cm-timezone" type="text" value="Asia/Kolkata" required>
+                        </div>
+                    </div>
+                    <div class="form-field">
+                        <label for="cm-description">Description</label>
+                        <input id="cm-description" type="text" placeholder="Optional campaign notes">
+                    </div>
+                    <div class="form-grid-4">
+                        <div class="form-field">
+                            <label for="cm-start-date">Start Date</label>
+                            <input id="cm-start-date" type="date">
+                        </div>
+                        <div class="form-field">
+                            <label for="cm-start-time">Start Time</label>
+                            <input id="cm-start-time" type="time" value="09:00" required>
+                        </div>
+                        <div class="form-field">
+                            <label for="cm-end-time">End Time</label>
+                            <input id="cm-end-time" type="time" value="18:00" required>
+                        </div>
+                        <div class="form-field">
+                            <label for="cm-daily-limit">Daily Limit</label>
+                            <input id="cm-daily-limit" type="number" min="1" max="500" value="50" required>
+                        </div>
+                    </div>
+                    <div class="form-grid-2">
+                        <div class="form-field">
+                            <label for="cm-min-interval">Min Interval (seconds)</label>
+                            <input id="cm-min-interval" type="number" min="0" value="480" required>
+                        </div>
+                        <div class="form-field">
+                            <label for="cm-max-interval">Max Interval (seconds)</label>
+                            <input id="cm-max-interval" type="number" min="0" value="1020" required>
+                        </div>
+                    </div>
+                    <div class="form-field">
+                        <label>Days of Week</label>
+                        <div class="days-row" id="cm-days-row">
+                            <label><input type="checkbox" value="1" checked> Mon</label>
+                            <label><input type="checkbox" value="2" checked> Tue</label>
+                            <label><input type="checkbox" value="3" checked> Wed</label>
+                            <label><input type="checkbox" value="4" checked> Thu</label>
+                            <label><input type="checkbox" value="5" checked> Fri</label>
+                            <label><input type="checkbox" value="6"> Sat</label>
+                            <label><input type="checkbox" value="0"> Sun</label>
+                        </div>
+                    </div>
+                    <div class="form-field">
+                        <label>Sending Accounts (from .env.job OAuth)</label>
+                        <div id="cm-accounts-list" class="accounts-checklist"></div>
+                    </div>
+                    <div class="form-field">
+                        <label for="cm-subject">Subject Template</label>
+                        <input id="cm-subject" type="text" placeholder="Referral inquiry for {{role}} at {{company}}" required>
+                    </div>
+                    <div class="form-field">
+                        <div class="label-row">
+                            <label for="cm-body">Body Template</label>
+                            <div class="var-pills">
+                                <button type="button" class="var-pill" data-var="name">{{name}}</button>
+                                <button type="button" class="var-pill" data-var="company">{{company}}</button>
+                                <button type="button" class="var-pill" data-var="role">{{role}}</button>
+                                <button type="button" class="var-pill" data-var="job_url">{{job_url}}</button>
+                                <button type="button" class="var-pill" data-var="linkedin_url">{{linkedin_url}}</button>
+                            </div>
+                        </div>
+                        <textarea id="cm-body" rows="7" placeholder="Hi {{name}},&#10;&#10;I came across your profile while looking at opportunities at {{company}}..." required></textarea>
+                    </div>
+                    <div class="form-field">
+                        <label class="inline-check">
+                            <input type="checkbox" id="cm-open-tracking">
+                            Enable optional "Open detected" pixel tracking (disabled by default; pixel loads do not prove a human read the email)
+                        </label>
+                    </div>
+                    <div class="preview-box" id="cm-preview-box">
+                        <div class="preview-controls">
+                            <label for="cm-preview-contact">Preview Contact:</label>
+                            <select id="cm-preview-contact"></select>
+                            <button type="button" id="cm-run-preview-btn" class="btn btn-secondary">Render Preview</button>
+                        </div>
+                        <div id="cm-preview-output" class="preview-output"></div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" id="cm-cancel-btn" class="btn btn-secondary">Cancel</button>
+                        <button type="submit" class="btn btn-primary">Save Campaign</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- Generic Info / Email Preview Modal -->
+        <div id="info-modal" class="modal-backdrop" style="display: none;">
+            <div class="modal-card">
+                <div class="modal-header">
+                    <h2 id="info-modal-title">Preview</h2>
+                    <button id="info-modal-close" class="close-btn" type="button"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <div id="info-modal-body" class="modal-body"></div>
+            </div>
+        </div>
+
+        <!-- Auth Login Modal (when APP_AUTH_PASSWORD is set) -->
+        <div id="auth-modal" class="modal-backdrop" style="display: none;">
+            <div class="modal-card modal-sm">
+                <div class="modal-header">
+                    <h2>Sign In to MailPlot</h2>
+                </div>
+                <form id="auth-form" class="modal-body">
+                    <div class="form-field">
+                        <label for="auth-password-input">Dashboard Password</label>
+                        <input id="auth-password-input" type="password" required>
+                    </div>
+                    <div id="auth-error-msg" class="error-text"></div>
+                    <div class="modal-footer">
+                        <button type="submit" class="btn btn-primary">Unlock</button>
+                    </div>
+                </form>
             </div>
         </div>
 
@@ -327,6 +811,7 @@
         <div id="drawer-overlay" class="drawer-overlay"></div>
     </div>
 
-    <script src="app.js?v=20261025"></script>
+    <script src="app.js?v=20261201"></script>
+    <script src="campaigns.js?v=20261201"></script>
 </body>
 </html>

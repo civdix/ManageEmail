@@ -1,0 +1,1349 @@
+import { PrismaClient } from "@prisma/client";
+import type {
+  AccountStatus,
+  AuthStatus,
+  CampaignRecord,
+  CampaignStatus,
+  ContactRecord,
+  EmailAccountRecord,
+  EmailJobStatus,
+  EmailMessageRecord,
+  LogLevel,
+} from "../types/domain.js";
+import { assertEmailTransition } from "../models/emailStateMachine.js";
+import { NotFoundError } from "../utils/errors.js";
+import type {
+  CampaignContactDetailRow,
+  CampaignStats,
+  ContactListRow,
+  DueJobCandidate,
+  IAccountRepository,
+  ICampaignRepository,
+  IContactRepository,
+  IMessageRepository,
+  IRepositoryBundle,
+  ISystemRepository,
+  ReplyPollCandidate,
+} from "./interfaces.js";
+
+function mapContact(row: any): ContactRecord {
+  return {
+    ...row,
+    customFields: (row.customFields as Record<string, unknown>) || {},
+  };
+}
+
+function mapCampaign(row: any): CampaignRecord {
+  return {
+    ...row,
+    status: row.status as CampaignStatus,
+    daysOfWeek: Array.isArray(row.daysOfWeek) ? row.daysOfWeek : [1, 2, 3, 4, 5],
+  };
+}
+
+function mapMessage(row: any): EmailMessageRecord {
+  return {
+    ...row,
+    status: row.status as EmailJobStatus,
+  };
+}
+
+function mapAccount(row: any): EmailAccountRecord {
+  return {
+    ...row,
+    status: row.status as AccountStatus,
+    authStatus: row.authStatus as AuthStatus,
+  };
+}
+
+export function createPrismaRepositories(
+  databaseUrl?: string,
+): IRepositoryBundle {
+  const prisma = new PrismaClient(
+    databaseUrl ? { datasources: { db: { url: databaseUrl } } } : undefined,
+  );
+
+  const contacts: IContactRepository = {
+    async findAll(filters) {
+      const limit = Math.min(500, Math.max(1, Number(filters.limit) || 200));
+      const offset = Math.max(0, Number(filters.offset) || 0);
+      const searchLower = filters.search?.trim().toLowerCase() || "";
+      const rows = await prisma.contact.findMany({
+        where: searchLower
+          ? {
+              OR: [
+                { name: { contains: searchLower, mode: "insensitive" } },
+                { email: { contains: searchLower, mode: "insensitive" } },
+                { company: { contains: searchLower, mode: "insensitive" } },
+                { role: { contains: searchLower, mode: "insensitive" } },
+              ],
+            }
+          : undefined,
+        include: {
+          campaignContacts: {
+            where: {
+              ...(filters.campaignId ? { campaignId: filters.campaignId } : {}),
+              ...(filters.status && filters.status !== "ALL"
+                ? { status: filters.status.toUpperCase() as EmailJobStatus }
+                : {}),
+            },
+            include: {
+              campaign: true,
+              emailMessage: true,
+            },
+          },
+        },
+        orderBy: { updatedAt: "desc" },
+        take: limit,
+        skip: offset,
+      });
+
+      const flattened: ContactListRow[] = [];
+      for (const c of rows) {
+        if (c.campaignContacts.length === 0) {
+          if (filters.campaignId || (filters.status && filters.status !== "ALL")) {
+            continue;
+          }
+          flattened.push({
+            ...mapContact(c),
+            campaign_contact_id: null,
+            campaign_id: null,
+            campaign_name: null,
+            campaign_status: null,
+            scheduled_at: null,
+            sent_at: null,
+            replied_at: null,
+            failed_at: null,
+            error_message: null,
+            email_message_id: null,
+            opened_at: null,
+            last_opened_at: null,
+            open_count: 0,
+            bounced_at: null,
+            provider_thread_id: null,
+            provider_message_id: null,
+            reply_snippet: null,
+          });
+        } else {
+          for (const cc of c.campaignContacts) {
+            const em = cc.emailMessage;
+            flattened.push({
+              ...mapContact(c),
+              campaign_contact_id: cc.id,
+              campaign_id: cc.campaignId,
+              campaign_name: cc.campaign.name,
+              campaign_status: cc.status as EmailJobStatus,
+              scheduled_at: cc.scheduledAt?.toISOString() ?? null,
+              sent_at: cc.sentAt?.toISOString() ?? null,
+              replied_at: cc.repliedAt?.toISOString() ?? null,
+              failed_at: cc.failedAt?.toISOString() ?? null,
+              error_message: cc.errorMessage,
+              email_message_id: em?.id ?? null,
+              opened_at: em?.openedAt?.toISOString() ?? null,
+              last_opened_at: em?.lastOpenedAt?.toISOString() ?? null,
+              open_count: em?.openCount ?? 0,
+              bounced_at: em?.bouncedAt?.toISOString() ?? null,
+              provider_thread_id: em?.providerThreadId ?? null,
+              provider_message_id: em?.providerMessageId ?? null,
+              reply_snippet: em?.replySnippet ?? null,
+            });
+          }
+        }
+      }
+      return flattened;
+    },
+
+    async findUnique(search = "") {
+      const q = search.trim();
+      const rows = await prisma.contact.findMany({
+        where: q
+          ? {
+              OR: [
+                { name: { contains: q, mode: "insensitive" } },
+                { email: { contains: q, mode: "insensitive" } },
+                { company: { contains: q, mode: "insensitive" } },
+                { role: { contains: q, mode: "insensitive" } },
+              ],
+            }
+          : undefined,
+        orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+      });
+      return rows.map(mapContact);
+    },
+
+    async findById(id) {
+      const row = await prisma.contact.findUnique({ where: { id } });
+      return row ? mapContact(row) : null;
+    },
+
+    async listAllEmails() {
+      const rows = await prisma.contact.findMany({ select: { email: true } });
+      return rows.map((r) => r.email);
+    },
+
+    async createOrUpdate(input) {
+      const row = await prisma.contact.upsert({
+        where: { email: input.email },
+        update: {
+          name: input.name,
+          company: input.company,
+          role: input.role,
+          jobUrl: input.jobUrl,
+          linkedinUrl: input.linkedinUrl,
+        },
+        create: {
+          name: input.name,
+          email: input.email,
+          company: input.company,
+          role: input.role,
+          jobUrl: input.jobUrl,
+          linkedinUrl: input.linkedinUrl,
+          source: input.source,
+          customFields: (input.customFields || {}) as any,
+        },
+      });
+      return mapContact(row);
+    },
+
+    async upsertManyFromCsv(items) {
+      let inserted = 0;
+      let updated = 0;
+      const importedContactIds: number[] = [];
+
+      await prisma.$transaction(async (tx) => {
+        for (const item of items) {
+          if (item.action === "update") {
+            const row = await tx.contact.upsert({
+              where: { email: item.email },
+              update: {
+                name: item.name,
+                company: item.company,
+                role: item.role,
+                jobUrl: item.job_url,
+                linkedinUrl: item.linkedin_url,
+              },
+              create: {
+                name: item.name,
+                email: item.email,
+                company: item.company,
+                role: item.role,
+                jobUrl: item.job_url,
+                linkedinUrl: item.linkedin_url,
+                source: "csv",
+                customFields: item.raw as any,
+              },
+            });
+            importedContactIds.push(row.id);
+            updated += 1;
+          } else {
+            const row = await tx.contact.create({
+              data: {
+                name: item.name,
+                email: item.email,
+                company: item.company,
+                role: item.role,
+                jobUrl: item.job_url,
+                linkedinUrl: item.linkedin_url,
+                source: "csv",
+                customFields: item.raw as any,
+              },
+            });
+            importedContactIds.push(row.id);
+            inserted += 1;
+          }
+        }
+      });
+
+      return { inserted, updated, importedContactIds };
+    },
+  };
+
+  const accounts: IAccountRepository = {
+    async findAll() {
+      const rows = await prisma.emailAccount.findMany({
+        orderBy: { id: "asc" },
+      });
+      return rows.map(mapAccount);
+    },
+
+    async findById(id) {
+      const row = await prisma.emailAccount.findUnique({ where: { id } });
+      return row ? mapAccount(row) : null;
+    },
+
+    async findEligibleForCampaign(campaignId, now) {
+      const links = await prisma.campaignAccount.findMany({
+        where: { campaignId },
+        include: { emailAccount: true },
+        orderBy: { emailAccountId: "asc" },
+      });
+      return links
+        .map((l) => mapAccount(l.emailAccount))
+        .filter(
+          (a) =>
+            a.status === "ACTIVE" &&
+            (!a.cooldownUntil || a.cooldownUntil.getTime() <= now.getTime()),
+        );
+    },
+
+    async upsertOAuth(input) {
+      const existing = await prisma.emailAccount.findUnique({
+        where: { email: input.email },
+      });
+      if (existing) {
+        const updated = await prisma.emailAccount.update({
+          where: { id: existing.id },
+          data: {
+            displayName: input.displayName || existing.displayName,
+            encryptedCredentials: input.encryptedCredentials,
+            status: "ACTIVE",
+            authStatus: "CONNECTED",
+            consecutiveFailures: 0,
+            cooldownUntil: null,
+            lastError: null,
+          },
+        });
+        return { account: mapAccount(updated), isNew: false };
+      }
+
+      const created = await prisma.emailAccount.create({
+        data: {
+          email: input.email,
+          displayName: input.displayName,
+          provider: "gmail",
+          authType: "oauth2",
+          encryptedCredentials: input.encryptedCredentials,
+          dailyLimit: input.dailyLimit,
+          sentToday: 0,
+          sentTodayDate: input.todayKey,
+          status: "ACTIVE",
+          authStatus: "CONNECTED",
+        },
+      });
+      return { account: mapAccount(created), isNew: true };
+    },
+
+    async updateSettings(id, data) {
+      const existing = await prisma.emailAccount.findUnique({ where: { id } });
+      if (!existing) throw new NotFoundError("Email account not found");
+      const updated = await prisma.emailAccount.update({
+        where: { id },
+        data: {
+          ...(data.dailyLimit !== undefined
+            ? { dailyLimit: data.dailyLimit }
+            : {}),
+          ...(data.displayName !== undefined
+            ? { displayName: data.displayName }
+            : {}),
+        },
+      });
+      return mapAccount(updated);
+    },
+
+    async updateCredentials(id, encryptedCredentials, authStatus) {
+      await prisma.emailAccount.update({
+        where: { id },
+        data: { encryptedCredentials, authStatus },
+      });
+    },
+
+    async updateStatus(id, data) {
+      const existing = await prisma.emailAccount.findUnique({ where: { id } });
+      if (!existing) throw new NotFoundError("Email account not found");
+      const updated = await prisma.emailAccount.update({
+        where: { id },
+        data,
+      });
+      return mapAccount(updated);
+    },
+
+    async recordSent(id, sentToday, sentTodayDate, sentAt) {
+      await prisma.emailAccount.update({
+        where: { id },
+        data: {
+          sentToday,
+          sentTodayDate,
+          lastSentAt: sentAt,
+          consecutiveFailures: 0,
+          cooldownUntil: null,
+          lastError: null,
+        },
+      });
+    },
+
+    async remove(id) {
+      const existing = await prisma.emailAccount.findUnique({ where: { id } });
+      if (!existing) throw new NotFoundError("Email account not found");
+      await prisma.emailAccount.delete({ where: { id } });
+    },
+  };
+
+  const campaigns: ICampaignRepository = {
+    async findAll() {
+      const rows = await prisma.campaign.findMany({
+        orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+      });
+      return rows.map(mapCampaign);
+    },
+
+    async findById(id) {
+      const row = await prisma.campaign.findUnique({ where: { id } });
+      return row ? mapCampaign(row) : null;
+    },
+
+    async findRunningIds() {
+      const rows = await prisma.campaign.findMany({
+        where: { status: "RUNNING" },
+        select: { id: true },
+      });
+      return rows.map((r) => r.id);
+    },
+
+    async create(input) {
+      const row = await prisma.$transaction(async (tx) => {
+        const created = await tx.campaign.create({
+          data: {
+            name: input.name,
+            description: input.description,
+            subjectTemplate: input.subjectTemplate,
+            bodyTemplate: input.bodyTemplate,
+            status: "DRAFT",
+            timezone: input.timezone,
+            startDate: input.startDate,
+            startTime: input.startTime,
+            endTime: input.endTime,
+            daysOfWeek: input.daysOfWeek,
+            dailyLimit: input.dailyLimit,
+            minIntervalSeconds: input.minIntervalSeconds,
+            maxIntervalSeconds: input.maxIntervalSeconds,
+            openTrackingEnabled: input.openTrackingEnabled,
+          },
+        });
+        if (input.accountIds?.length) {
+          for (const accId of input.accountIds) {
+            await tx.campaignAccount.createMany({
+              data: [{ campaignId: created.id, emailAccountId: accId }],
+              skipDuplicates: true,
+            });
+          }
+        }
+        if (input.contactIds?.length) {
+          for (const cId of input.contactIds) {
+            const exists = await tx.contact.findUnique({
+              where: { id: cId },
+              select: { id: true },
+            });
+            if (!exists) continue;
+            await tx.campaignContact.upsert({
+              where: {
+                campaignId_contactId: {
+                  campaignId: created.id,
+                  contactId: cId,
+                },
+              },
+              update: {},
+              create: {
+                campaignId: created.id,
+                contactId: cId,
+                status: "QUEUED",
+              },
+            });
+          }
+        }
+        return created;
+      });
+      return mapCampaign(row);
+    },
+
+    async update(id, input) {
+      const row = await prisma.$transaction(async (tx) => {
+        const updated = await tx.campaign.update({
+          where: { id },
+          data: {
+            ...(input.name !== undefined ? { name: input.name } : {}),
+            ...(input.description !== undefined
+              ? { description: input.description }
+              : {}),
+            ...(input.subjectTemplate !== undefined
+              ? { subjectTemplate: input.subjectTemplate }
+              : {}),
+            ...(input.bodyTemplate !== undefined
+              ? { bodyTemplate: input.bodyTemplate }
+              : {}),
+            ...(input.timezone !== undefined
+              ? { timezone: input.timezone }
+              : {}),
+            ...(input.startDate !== undefined
+              ? { startDate: input.startDate }
+              : {}),
+            ...(input.startTime !== undefined
+              ? { startTime: input.startTime }
+              : {}),
+            ...(input.endTime !== undefined ? { endTime: input.endTime } : {}),
+            ...(input.daysOfWeek !== undefined
+              ? { daysOfWeek: input.daysOfWeek }
+              : {}),
+            ...(input.dailyLimit !== undefined
+              ? { dailyLimit: input.dailyLimit }
+              : {}),
+            ...(input.minIntervalSeconds !== undefined
+              ? { minIntervalSeconds: input.minIntervalSeconds }
+              : {}),
+            ...(input.maxIntervalSeconds !== undefined
+              ? { maxIntervalSeconds: input.maxIntervalSeconds }
+              : {}),
+            ...(input.openTrackingEnabled !== undefined
+              ? { openTrackingEnabled: input.openTrackingEnabled }
+              : {}),
+          },
+        });
+        if (input.accountIds !== undefined) {
+          await tx.campaignAccount.deleteMany({ where: { campaignId: id } });
+          if (input.accountIds.length > 0) {
+            await tx.campaignAccount.createMany({
+              data: input.accountIds.map((emailAccountId) => ({
+                campaignId: id,
+                emailAccountId,
+              })),
+              skipDuplicates: true,
+            });
+          }
+        }
+        return updated;
+      });
+      return mapCampaign(row);
+    },
+
+    async delete(id) {
+      await prisma.campaign.delete({ where: { id } });
+    },
+
+    async getAccounts(campaignId) {
+      const links = await prisma.campaignAccount.findMany({
+        where: { campaignId },
+        include: { emailAccount: true },
+        orderBy: { emailAccountId: "asc" },
+      });
+      return links.map((l) => mapAccount(l.emailAccount));
+    },
+
+    async getStats(campaignId): Promise<CampaignStats> {
+      const rows = await prisma.campaignContact.findMany({
+        where: { campaignId },
+        include: { emailMessage: { select: { openedAt: true } } },
+      });
+      let queued = 0;
+      let scheduled = 0;
+      let sending = 0;
+      let sent = 0;
+      let failed = 0;
+      let bounced = 0;
+      let cancelled = 0;
+      let replies = 0;
+      let openDetected = 0;
+
+      for (const r of rows) {
+        if (r.status === "QUEUED") queued += 1;
+        else if (r.status === "SCHEDULED") scheduled += 1;
+        else if (r.status === "SENDING") sending += 1;
+        else if (["SENT", "OPENED", "REPLIED"].includes(r.status)) sent += 1;
+        else if (r.status === "FAILED") failed += 1;
+        else if (r.status === "BOUNCED") bounced += 1;
+        else if (r.status === "CANCELLED") cancelled += 1;
+
+        if (r.status === "REPLIED") replies += 1;
+        if (r.emailMessage?.openedAt) openDetected += 1;
+      }
+
+      const total = rows.length;
+      const remaining = Math.max(0, total - sent - failed - bounced - cancelled);
+      return {
+        total_contacts: total,
+        queued,
+        scheduled,
+        sending,
+        sent,
+        remaining,
+        failed,
+        bounced,
+        cancelled,
+        open_detected: openDetected,
+        replies,
+      };
+    },
+
+    async getContactCount(campaignId) {
+      return prisma.campaignContact.count({ where: { campaignId } });
+    },
+
+    async getFirstContact(campaignId) {
+      const cc = await prisma.campaignContact.findFirst({
+        where: { campaignId },
+        include: { contact: true },
+        orderBy: { id: "asc" },
+      });
+      return cc ? mapContact(cc.contact) : null;
+    },
+
+    async getPendingContactsForScheduling(campaignId) {
+      const rows = await prisma.campaignContact.findMany({
+        where: { campaignId, status: { in: ["QUEUED", "SCHEDULED"] } },
+        include: { contact: true },
+        orderBy: { id: "asc" },
+      });
+      return rows.map((r) => ({
+        campaignContact: {
+          ...r,
+          status: r.status as EmailJobStatus,
+        },
+        contact: mapContact(r.contact),
+      }));
+    },
+
+    async getScheduledOrSentTimestamps(campaignId) {
+      const rows = await prisma.campaignContact.findMany({
+        where: {
+          campaignId,
+          status: { in: ["SENT", "OPENED", "REPLIED", "SENDING"] },
+        },
+        select: { sentAt: true, scheduledAt: true },
+      });
+      return rows
+        .map((r) => r.sentAt || r.scheduledAt)
+        .filter((d): d is Date => Boolean(d));
+    },
+
+    async addContacts(campaignId, contactIds) {
+      let added = 0;
+      await prisma.$transaction(async (tx) => {
+        for (const contactId of contactIds) {
+          const exists = await tx.contact.findUnique({
+            where: { id: contactId },
+            select: { id: true },
+          });
+          if (!exists) continue;
+          const dup = await tx.campaignContact.findUnique({
+            where: { campaignId_contactId: { campaignId, contactId } },
+          });
+          if (dup) continue;
+          await tx.campaignContact.create({
+            data: { campaignId, contactId, status: "QUEUED" },
+          });
+          await tx.emailEvent.create({
+            data: {
+              campaignId,
+              contactId,
+              eventType: "queued",
+              details: {},
+            },
+          });
+          added += 1;
+        }
+      });
+      return added;
+    },
+
+    async getContactsWithMessages(campaignId) {
+      const rows = await prisma.campaignContact.findMany({
+        where: { campaignId },
+        include: {
+          contact: true,
+          emailMessage: { include: { emailAccount: true } },
+        },
+        orderBy: [{ scheduledAt: "asc" }, { id: "asc" }],
+      });
+      return rows.map((cc): CampaignContactDetailRow => {
+        const em = cc.emailMessage;
+        return {
+          ...mapContact(cc.contact),
+          campaign_contact_id: cc.id,
+          campaign_status: cc.status as EmailJobStatus,
+          scheduled_at: cc.scheduledAt?.toISOString() ?? null,
+          sent_at: cc.sentAt?.toISOString() ?? null,
+          failed_at: cc.failedAt?.toISOString() ?? null,
+          replied_at: cc.repliedAt?.toISOString() ?? null,
+          error_message: cc.errorMessage,
+          email_message_id: em?.id ?? null,
+          rendered_subject: em?.subject ?? null,
+          rendered_body: em?.body ?? null,
+          provider_message_id: em?.providerMessageId ?? null,
+          provider_thread_id: em?.providerThreadId ?? null,
+          opened_at: em?.openedAt?.toISOString() ?? null,
+          last_opened_at: em?.lastOpenedAt?.toISOString() ?? null,
+          open_count: em?.openCount ?? 0,
+          bounced_at: em?.bouncedAt?.toISOString() ?? null,
+          reply_snippet: em?.replySnippet ?? null,
+          is_dry_run: em?.isDryRun ? 1 : 0,
+          sent_from_email: em?.emailAccount?.email ?? null,
+        };
+      });
+    },
+
+    async getEvents(campaignId, limit = 200) {
+      const rows = await prisma.emailEvent.findMany({
+        where: { campaignId },
+        include: { contact: { select: { email: true, name: true } } },
+        orderBy: { id: "desc" },
+        take: limit,
+      });
+      return rows.map((ev) => ({
+        ...ev,
+        details: (ev.details as Record<string, unknown>) || {},
+        contact_email: ev.contact?.email ?? null,
+        contact_name: ev.contact?.name ?? null,
+      }));
+    },
+
+    async setStatus(campaignId, status) {
+      const row = await prisma.campaign.update({
+        where: { id: campaignId },
+        data: { status },
+      });
+      return mapCampaign(row);
+    },
+
+    async pauseAllActive() {
+      const res = await prisma.campaign.updateMany({
+        where: { status: { in: ["RUNNING", "SCHEDULED"] } },
+        data: { status: "PAUSED" },
+      });
+      return res.count;
+    },
+
+    async cancelPendingForCampaign(campaignId) {
+      let count = 0;
+      await prisma.$transaction(async (tx) => {
+        const pendingMsgs = await tx.emailMessage.findMany({
+          where: { campaignId, status: { in: ["QUEUED", "SCHEDULED"] } },
+        });
+        await tx.campaignContact.updateMany({
+          where: { campaignId, status: { in: ["QUEUED", "SCHEDULED"] } },
+          data: { status: "CANCELLED" },
+        });
+        const upd = await tx.emailMessage.updateMany({
+          where: { campaignId, status: { in: ["QUEUED", "SCHEDULED"] } },
+          data: { status: "CANCELLED" },
+        });
+        count = upd.count;
+        for (const m of pendingMsgs) {
+          await tx.emailEvent.create({
+            data: {
+              emailMessageId: m.id,
+              campaignId,
+              contactId: m.contactId,
+              eventType: "cancelled",
+              details: { reason: "campaign_cancelled" },
+            },
+          });
+        }
+      });
+      return count;
+    },
+
+    async cancelContact(campaignId, contactId) {
+      await prisma.$transaction(async (tx) => {
+        const cc = await tx.campaignContact.findUnique({
+          where: { campaignId_contactId: { campaignId, contactId } },
+          include: { emailMessage: true },
+        });
+        if (!cc) throw new NotFoundError("Campaign contact not found");
+        assertEmailTransition(cc.status as EmailJobStatus, "CANCELLED");
+
+        await tx.campaignContact.update({
+          where: { id: cc.id },
+          data: { status: "CANCELLED" },
+        });
+        if (cc.emailMessage) {
+          assertEmailTransition(
+            cc.emailMessage.status as EmailJobStatus,
+            "CANCELLED",
+          );
+          await tx.emailMessage.update({
+            where: { id: cc.emailMessage.id },
+            data: { status: "CANCELLED" },
+          });
+        }
+        await tx.emailEvent.create({
+          data: {
+            emailMessageId: cc.emailMessage?.id ?? null,
+            campaignId,
+            contactId,
+            eventType: "cancelled",
+            details: { reason: "contact_cancelled" },
+          },
+        });
+      });
+    },
+
+    async completeIfNoPending(campaignId) {
+      const pending = await prisma.campaignContact.count({
+        where: { campaignId, status: { in: ["QUEUED", "SCHEDULED", "SENDING"] } },
+      });
+      if (pending === 0) {
+        const res = await prisma.campaign.updateMany({
+          where: { id: campaignId, status: "RUNNING" },
+          data: { status: "COMPLETED" },
+        });
+        return res.count > 0;
+      }
+      return false;
+    },
+  };
+
+  const messages: IMessageRepository = {
+    async findById(id) {
+      const row = await prisma.emailMessage.findUnique({ where: { id } });
+      return row ? mapMessage(row) : null;
+    },
+
+    async findByCampaign(campaignId) {
+      const rows = await prisma.emailMessage.findMany({
+        where: { campaignId },
+        orderBy: [{ scheduledAt: "asc" }, { id: "asc" }],
+      });
+      return rows.map(mapMessage);
+    },
+
+    async findNextDueScheduled(now): Promise<DueJobCandidate | null> {
+      const row = await prisma.emailMessage.findFirst({
+        where: {
+          status: "SCHEDULED",
+          providerMessageId: null,
+          scheduledAt: { lte: now },
+          OR: [{ nextRetryAt: null }, { nextRetryAt: { lte: now } }],
+          campaign: { status: "RUNNING" },
+          campaignContact: { status: "SCHEDULED" },
+        },
+        include: {
+          contact: true,
+          campaign: true,
+          campaignContact: true,
+        },
+        orderBy: [{ scheduledAt: "asc" }, { id: "asc" }],
+      });
+      if (!row) return null;
+      return {
+        message: mapMessage(row),
+        contact: mapContact(row.contact),
+        campaign: mapCampaign(row.campaign),
+        campaignContact: {
+          ...row.campaignContact,
+          status: row.campaignContact.status as EmailJobStatus,
+        },
+      };
+    },
+
+    async findStuckSending(cutoff) {
+      const rows = await prisma.emailMessage.findMany({
+        where: { status: "SENDING", updatedAt: { lte: cutoff } },
+      });
+      return rows.map(mapMessage);
+    },
+
+    async findThreadsToPollReplies(limit): Promise<ReplyPollCandidate[]> {
+      const rows = await prisma.emailMessage.findMany({
+        where: {
+          isDryRun: false,
+          providerThreadId: { not: null },
+          status: { in: ["SENT", "OPENED"] },
+          emailAccount: {
+            status: { in: ["ACTIVE", "PAUSED", "RATE_LIMITED"] },
+          },
+        },
+        include: { emailAccount: true },
+        orderBy: { sentAt: "desc" },
+        take: limit,
+      });
+      return rows
+        .filter((r) => Boolean(r.providerThreadId && r.emailAccount))
+        .map((r) => ({
+          message: mapMessage(r),
+          accountEmail: r.emailAccount!.email,
+          accountStatus: r.emailAccount!.status as AccountStatus,
+        }));
+    },
+
+    async countSentForCampaignSince(campaignId) {
+      const rows = await prisma.emailMessage.findMany({
+        where: {
+          campaignId,
+          status: { in: ["SENT", "OPENED", "REPLIED", "BOUNCED"] },
+          sentAt: { not: null },
+        },
+        select: { sentAt: true },
+      });
+      return rows
+        .map((r) => r.sentAt)
+        .filter((d): d is Date => Boolean(d));
+    },
+
+    async applyScheduleResults(input) {
+      let scheduledCount = 0;
+      let failedValidationCount = 0;
+      const now = new Date();
+
+      await prisma.$transaction(async (tx) => {
+        for (const item of input.invalid) {
+          await tx.campaignContact.update({
+            where: { id: item.campaignContactId },
+            data: {
+              status: "FAILED",
+              failedAt: now,
+              errorMessage: item.reason,
+            },
+          });
+          await tx.emailEvent.create({
+            data: {
+              campaignId: input.campaignId,
+              contactId: item.contactId,
+              eventType: "failed",
+              details: { reason: item.reason },
+            },
+          });
+          failedValidationCount += 1;
+        }
+
+        for (const item of input.valid) {
+          const sendKey = `campaign:${input.campaignId}:contact:${item.contactId}`;
+          const existing = await tx.emailMessage.findUnique({
+            where: { sendKey },
+          });
+          if (
+            existing &&
+            ["SENDING", "SENT", "OPENED", "BOUNCED", "REPLIED"].includes(
+              existing.status,
+            )
+          ) {
+            continue;
+          }
+
+          await tx.campaignContact.update({
+            where: { id: item.campaignContactId },
+            data: {
+              status: "SCHEDULED",
+              scheduledAt: item.scheduledAt,
+              errorMessage: null,
+            },
+          });
+
+          const msg = existing
+            ? await tx.emailMessage.update({
+                where: { id: existing.id },
+                data: {
+                  subject: item.subject,
+                  body: item.body,
+                  scheduledAt: item.scheduledAt,
+                  status: "SCHEDULED",
+                  trackingId: existing.trackingId || item.trackingId,
+                },
+              })
+            : await tx.emailMessage.create({
+                data: {
+                  campaignId: input.campaignId,
+                  contactId: item.contactId,
+                  campaignContactId: item.campaignContactId,
+                  sendKey,
+                  trackingId: item.trackingId,
+                  recipient: item.email,
+                  subject: item.subject,
+                  body: item.body,
+                  status: "SCHEDULED",
+                  scheduledAt: item.scheduledAt,
+                },
+              });
+
+          await tx.emailEvent.create({
+            data: {
+              emailMessageId: msg.id,
+              campaignId: input.campaignId,
+              contactId: item.contactId,
+              eventType: "scheduled",
+              details: { scheduled_at: item.scheduledAt.toISOString() },
+            },
+          });
+          scheduledCount += 1;
+        }
+      });
+
+      return { scheduledCount, failedValidationCount };
+    },
+
+    async claimForSending(input) {
+      return prisma.$transaction(async (tx) => {
+        const camp = await tx.campaign.findUnique({
+          where: { id: input.campaignId },
+          select: { status: true },
+        });
+        const kill = await tx.systemSetting.findUnique({
+          where: { key: "global_kill_switch" },
+        });
+        if (!camp || camp.status !== "RUNNING" || kill?.value === "true") {
+          return false;
+        }
+
+        const msg = await tx.emailMessage.findUnique({
+          where: { id: input.messageId },
+        });
+        if (!msg || msg.status !== "SCHEDULED" || msg.providerMessageId) {
+          return false;
+        }
+        assertEmailTransition(msg.status as EmailJobStatus, "SENDING");
+
+        const upd = await tx.emailMessage.updateMany({
+          where: {
+            id: input.messageId,
+            status: "SCHEDULED",
+            providerMessageId: null,
+          },
+          data: {
+            status: "SENDING",
+            emailAccountId: input.accountId,
+            rfcMessageId: input.rfcMessageId,
+            subject: input.subject,
+            body: input.body,
+            attemptCount: { increment: 1 },
+            lockAcquiredAt: input.now,
+          },
+        });
+        if (upd.count === 0) return false;
+
+        await tx.campaignContact.updateMany({
+          where: { id: input.campaignContactId, status: "SCHEDULED" },
+          data: { status: "SENDING" },
+        });
+
+        await tx.emailEvent.create({
+          data: {
+            emailMessageId: input.messageId,
+            campaignId: input.campaignId,
+            contactId: msg.contactId,
+            emailAccountId: input.accountId,
+            eventType: "sending",
+            details: {},
+          },
+        });
+        return true;
+      });
+    },
+
+    async markSent(input) {
+      await prisma.$transaction(async (tx) => {
+        const msg = await tx.emailMessage.findUnique({
+          where: { id: input.messageId },
+        });
+        if (!msg) return;
+        assertEmailTransition(msg.status as EmailJobStatus, "SENT");
+
+        await tx.emailMessage.update({
+          where: { id: input.messageId },
+          data: {
+            status: "SENT",
+            providerMessageId: input.providerMessageId,
+            providerThreadId: input.providerThreadId,
+            rfcMessageId: input.rfcMessageId,
+            isDryRun: input.isDryRun,
+            sentAt: input.sentAt,
+            lockAcquiredAt: null,
+            errorMessage: null,
+          },
+        });
+        await tx.campaignContact.update({
+          where: { id: input.campaignContactId },
+          data: { status: "SENT", sentAt: input.sentAt, errorMessage: null },
+        });
+        if (!input.recovered) {
+          await tx.emailAccount.update({
+            where: { id: input.accountId },
+            data: {
+              sentToday: input.sentToday,
+              sentTodayDate: input.sentTodayDate,
+              lastSentAt: input.sentAt,
+              consecutiveFailures: 0,
+              cooldownUntil: null,
+              lastError: null,
+            },
+          });
+        }
+        await tx.emailEvent.create({
+          data: {
+            emailMessageId: input.messageId,
+            campaignId: input.campaignId,
+            contactId: input.contactId,
+            emailAccountId: input.accountId,
+            eventType: "sent",
+            details: {
+              provider_message_id: input.providerMessageId,
+              provider_thread_id: input.providerThreadId,
+              dry_run: input.isDryRun,
+              ...(input.recovered ? { recovered: true } : {}),
+            },
+          },
+        });
+      });
+    },
+
+    async markRetry(input) {
+      await prisma.$transaction(async (tx) => {
+        const msg = await tx.emailMessage.findUnique({
+          where: { id: input.messageId },
+        });
+        if (msg) {
+          assertEmailTransition(msg.status as EmailJobStatus, "SCHEDULED");
+        }
+        await tx.emailMessage.update({
+          where: { id: input.messageId },
+          data: {
+            status: "SCHEDULED",
+            nextRetryAt: input.nextRetryAt,
+            lockAcquiredAt: null,
+            errorMessage: input.errorMessage,
+          },
+        });
+        await tx.campaignContact.update({
+          where: { id: input.campaignContactId },
+          data: { status: "SCHEDULED", errorMessage: input.errorMessage },
+        });
+        await tx.emailEvent.create({
+          data: {
+            emailMessageId: input.messageId,
+            campaignId: input.campaignId,
+            contactId: input.contactId,
+            emailAccountId: input.accountId,
+            eventType: "retry",
+            details: {
+              attempt: input.attemptCount,
+              next_retry_at: input.nextRetryAt.toISOString(),
+              error: input.errorMessage,
+            },
+          },
+        });
+      });
+    },
+
+    async markFailed(input) {
+      const now = new Date();
+      await prisma.$transaction(async (tx) => {
+        const msg = await tx.emailMessage.findUnique({
+          where: { id: input.messageId },
+        });
+        if (msg) {
+          assertEmailTransition(msg.status as EmailJobStatus, "FAILED");
+        }
+        await tx.emailMessage.update({
+          where: { id: input.messageId },
+          data: {
+            status: "FAILED",
+            lockAcquiredAt: null,
+            errorMessage: input.errorMessage,
+          },
+        });
+        await tx.campaignContact.update({
+          where: { id: input.campaignContactId },
+          data: {
+            status: "FAILED",
+            failedAt: now,
+            errorMessage: input.errorMessage,
+          },
+        });
+        await tx.emailEvent.create({
+          data: {
+            emailMessageId: input.messageId,
+            campaignId: input.campaignId,
+            contactId: input.contactId,
+            emailAccountId: input.accountId,
+            eventType: "failed",
+            details: (input.details || { error: input.errorMessage }) as any,
+          },
+        });
+      });
+    },
+
+    async markReplied(input) {
+      await prisma.$transaction(async (tx) => {
+        const msg = await tx.emailMessage.findUnique({
+          where: { id: input.messageId },
+        });
+        if (!msg || !["SENT", "OPENED"].includes(msg.status)) return;
+        assertEmailTransition(msg.status as EmailJobStatus, "REPLIED");
+
+        await tx.emailMessage.update({
+          where: { id: input.messageId },
+          data: {
+            status: "REPLIED",
+            repliedAt: input.repliedAt,
+            replySnippet: input.replySnippet,
+            replyMessageId: input.replyMessageId,
+          },
+        });
+        await tx.campaignContact.updateMany({
+          where: {
+            id: input.campaignContactId,
+            status: { in: ["SENT", "OPENED"] },
+          },
+          data: { status: "REPLIED", repliedAt: input.repliedAt },
+        });
+        await tx.emailEvent.create({
+          data: {
+            emailMessageId: input.messageId,
+            campaignId: input.campaignId,
+            contactId: input.contactId,
+            emailAccountId: input.accountId,
+            eventType: "reply_detected",
+            details: {
+              provider_thread_id: input.providerThreadId,
+              reply_message_id: input.replyMessageId,
+              from: input.from,
+            },
+          },
+        });
+      });
+    },
+
+    async markBounced(input) {
+      await prisma.$transaction(async (tx) => {
+        const msg = await tx.emailMessage.findUnique({
+          where: { id: input.messageId },
+        });
+        if (!msg || !["SENT", "OPENED"].includes(msg.status)) return;
+        assertEmailTransition(msg.status as EmailJobStatus, "BOUNCED");
+
+        await tx.emailMessage.update({
+          where: { id: input.messageId },
+          data: {
+            status: "BOUNCED",
+            bouncedAt: input.bouncedAt,
+            errorMessage: input.errorMessage,
+          },
+        });
+        await tx.campaignContact.updateMany({
+          where: {
+            id: input.campaignContactId,
+            status: { in: ["SENT", "OPENED"] },
+          },
+          data: { status: "BOUNCED", errorMessage: input.errorMessage },
+        });
+        await tx.emailEvent.create({
+          data: {
+            emailMessageId: input.messageId,
+            campaignId: input.campaignId,
+            contactId: input.contactId,
+            emailAccountId: input.accountId,
+            eventType: "bounced",
+            details: { bounce_message_id: input.bounceMessageId },
+          },
+        });
+      });
+    },
+
+    async recordOpen(trackingId, now) {
+      const msg = await prisma.emailMessage.findUnique({
+        where: { trackingId },
+        include: { campaign: true },
+      });
+      if (!msg || !msg.campaign.openTrackingEnabled) {
+        return { recorded: false };
+      }
+
+      await prisma.$transaction(async (tx) => {
+        await tx.emailMessage.update({
+          where: { id: msg.id },
+          data: {
+            openedAt: msg.openedAt ?? now,
+            lastOpenedAt: now,
+            openCount: { increment: 1 },
+          },
+        });
+        await tx.campaignContact.updateMany({
+          where: { id: msg.campaignContactId, status: "SENT" },
+          data: { status: "OPENED" },
+        });
+        await tx.emailEvent.create({
+          data: {
+            emailMessageId: msg.id,
+            campaignId: msg.campaignId,
+            contactId: msg.contactId,
+            emailAccountId: msg.emailAccountId,
+            eventType: "open_detected",
+            details: { open_count: msg.openCount + 1 },
+          },
+        });
+      });
+
+      return {
+        recorded: true,
+        emailMessageId: msg.id,
+        campaignId: msg.campaignId,
+        contactId: msg.contactId,
+      };
+    },
+  };
+
+  const system: ISystemRepository = {
+    async getSetting(key, fallback = null) {
+      const row = await prisma.systemSetting.findUnique({ where: { key } });
+      return row ? row.value : fallback;
+    },
+
+    async setSetting(key, value) {
+      await prisma.systemSetting.upsert({
+        where: { key },
+        update: { value: String(value) },
+        create: { key, value: String(value) },
+      });
+    },
+
+    async isKillSwitchActive() {
+      const val = await system.getSetting("global_kill_switch", "false");
+      return val === "true";
+    },
+
+    async createLog(entry) {
+      await prisma.systemLog.create({
+        data: {
+          level: entry.level as LogLevel,
+          component: entry.component,
+          message: entry.message,
+          requestId: entry.requestId,
+          campaignId: entry.campaignId,
+          contactId: entry.contactId,
+          emailMessageId: entry.emailMessageId,
+          accountId: entry.accountId,
+          operation: entry.operation,
+          durationMs: entry.durationMs,
+          errorCode: entry.errorCode,
+          context: entry.context as any,
+        },
+      });
+    },
+
+    async listLogs(filters) {
+      const limit = Math.min(500, Math.max(1, Number(filters.limit) || 100));
+      const rows = await prisma.systemLog.findMany({
+        where: {
+          ...(filters.level && ["info", "warn", "error"].includes(filters.level)
+            ? { level: filters.level as LogLevel }
+            : {}),
+          ...(filters.campaignId ? { campaignId: filters.campaignId } : {}),
+        },
+        orderBy: { id: "desc" },
+        take: limit,
+      });
+      return rows.map((r) => ({
+        ...r,
+        level: r.level as LogLevel,
+        context: (r.context as Record<string, unknown>) || {},
+      }));
+    },
+  };
+
+  return {
+    contacts,
+    accounts,
+    campaigns,
+    messages,
+    system,
+    async close() {
+      await prisma.$disconnect();
+    },
+  };
+}

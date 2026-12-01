@@ -1,0 +1,281 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum CampaignStatus {
+  DRAFT
+  SCHEDULED
+  RUNNING
+  PAUSED
+  COMPLETED
+  CANCELLED
+  FAILED
+}
+
+enum EmailJobStatus {
+  QUEUED
+  SCHEDULED
+  SENDING
+  SENT
+  FAILED
+  BOUNCED
+  OPENED
+  REPLIED
+  CANCELLED
+}
+
+enum AccountStatus {
+  ACTIVE
+  PAUSED
+  AUTH_ERROR
+  RATE_LIMITED
+  DISCONNECTED
+}
+
+enum AuthStatus {
+  CONNECTED
+  EXPIRED
+  REVOKED
+  ERROR
+}
+
+enum EmailEventType {
+  queued
+  scheduled
+  sending
+  sent
+  delivery_detected
+  open_detected
+  reply_detected
+  bounced
+  failed
+  retry
+  cancelled
+}
+
+enum LogLevel {
+  info
+  warn
+  error
+}
+
+model Contact {
+  id           Int               @id @default(autoincrement())
+  name         String            @default("")
+  email        String            @unique
+  company      String            @default("")
+  role         String            @default("")
+  jobUrl       String            @default("") @map("job_url")
+  linkedinUrl  String            @default("") @map("linkedin_url")
+  source       String            @default("csv")
+  customFields Json              @default("{}") @map("custom_fields")
+  createdAt    DateTime          @default(now()) @map("created_at")
+  updatedAt    DateTime          @updatedAt @map("updated_at")
+
+  campaignContacts CampaignContact[]
+  emailMessages    EmailMessage[]
+  emailEvents      EmailEvent[]
+
+  @@index([email])
+  @@map("contacts")
+}
+
+model EmailAccount {
+  id                   Int            @id @default(autoincrement())
+  email                String         @unique
+  displayName          String         @default("") @map("display_name")
+  provider             String         @default("gmail")
+  authType             String         @default("oauth2") @map("auth_type")
+  encryptedCredentials String         @map("encrypted_credentials")
+  dailyLimit           Int            @default(75) @map("daily_limit")
+  sentToday            Int            @default(0) @map("sent_today")
+  sentTodayDate        String         @default("") @map("sent_today_date")
+  lastSentAt           DateTime?      @map("last_sent_at")
+  status               AccountStatus  @default(ACTIVE)
+  authStatus           AuthStatus     @default(CONNECTED) @map("auth_status")
+  consecutiveFailures  Int            @default(0) @map("consecutive_failures")
+  cooldownUntil        DateTime?      @map("cooldown_until")
+  lastError            String?        @map("last_error")
+  lastReplySyncAt      DateTime?      @map("last_reply_sync_at")
+  createdAt            DateTime       @default(now()) @map("created_at")
+  updatedAt            DateTime       @updatedAt @map("updated_at")
+
+  campaignAccounts CampaignAccount[]
+  emailMessages    EmailMessage[]
+  emailEvents      EmailEvent[]
+
+  @@map("email_accounts")
+}
+
+model Campaign {
+  id                   Int            @id @default(autoincrement())
+  name                 String
+  description          String         @default("")
+  subjectTemplate      String         @default("") @map("subject_template")
+  bodyTemplate         String         @default("") @map("body_template")
+  status               CampaignStatus @default(DRAFT)
+  timezone             String         @default("Asia/Kolkata")
+  startDate            String?        @map("start_date")
+  startTime            String         @default("09:00") @map("start_time")
+  endTime              String         @default("18:00") @map("end_time")
+  daysOfWeek           Int[]          @default([1, 2, 3, 4, 5]) @map("days_of_week")
+  dailyLimit           Int            @default(50) @map("daily_limit")
+  minIntervalSeconds   Int            @default(480) @map("min_interval_seconds")
+  maxIntervalSeconds   Int            @default(1020) @map("max_interval_seconds")
+  openTrackingEnabled  Boolean        @default(false) @map("open_tracking_enabled")
+  lastError            String?        @map("last_error")
+  createdAt            DateTime       @default(now()) @map("created_at")
+  updatedAt            DateTime       @updatedAt @map("updated_at")
+
+  accounts         CampaignAccount[]
+  campaignContacts CampaignContact[]
+  emailMessages    EmailMessage[]
+  emailEvents      EmailEvent[]
+
+  @@map("campaigns")
+}
+
+model CampaignAccount {
+  id             Int          @id @default(autoincrement())
+  campaignId     Int          @map("campaign_id")
+  emailAccountId Int          @map("email_account_id")
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  campaign     Campaign     @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  emailAccount EmailAccount @relation(fields: [emailAccountId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, emailAccountId])
+  @@map("campaign_accounts")
+}
+
+model CampaignContact {
+  id           Int            @id @default(autoincrement())
+  campaignId   Int            @map("campaign_id")
+  contactId    Int            @map("contact_id")
+  status       EmailJobStatus @default(QUEUED)
+  scheduledAt  DateTime?      @map("scheduled_at")
+  sentAt       DateTime?      @map("sent_at")
+  failedAt     DateTime?      @map("failed_at")
+  repliedAt    DateTime?      @map("replied_at")
+  errorMessage String?        @map("error_message")
+  createdAt    DateTime       @default(now()) @map("created_at")
+  updatedAt    DateTime       @updatedAt @map("updated_at")
+
+  campaign     Campaign       @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  contact      Contact        @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  emailMessage EmailMessage?
+
+  @@unique([campaignId, contactId])
+  @@index([campaignId])
+  @@index([contactId])
+  @@index([status])
+  @@index([scheduledAt])
+  @@map("campaign_contacts")
+}
+
+model EmailMessage {
+  id                Int            @id @default(autoincrement())
+  campaignId        Int            @map("campaign_id")
+  contactId         Int            @map("contact_id")
+  campaignContactId Int            @unique @map("campaign_contact_id")
+  emailAccountId    Int?           @map("email_account_id")
+  sendKey           String         @unique @map("send_key")
+  trackingId        String?        @unique @map("tracking_id")
+  providerMessageId String?        @map("provider_message_id")
+  providerThreadId  String?        @map("provider_thread_id")
+  rfcMessageId      String?        @map("rfc_message_id")
+  recipient         String
+  subject           String
+  body              String
+  status            EmailJobStatus @default(QUEUED)
+  attemptCount      Int            @default(0) @map("attempt_count")
+  nextRetryAt       DateTime?      @map("next_retry_at")
+  lockAcquiredAt    DateTime?      @map("lock_acquired_at")
+  isDryRun          Boolean        @default(false) @map("is_dry_run")
+  scheduledAt       DateTime?      @map("scheduled_at")
+  sentAt            DateTime?      @map("sent_at")
+  deliveredAt       DateTime?      @map("delivered_at")
+  openedAt          DateTime?      @map("opened_at")
+  lastOpenedAt      DateTime?      @map("last_opened_at")
+  openCount         Int            @default(0) @map("open_count")
+  repliedAt         DateTime?      @map("replied_at")
+  replySnippet      String?        @map("reply_snippet")
+  replyMessageId    String?        @map("reply_message_id")
+  bouncedAt         DateTime?      @map("bounced_at")
+  errorMessage      String?        @map("error_message")
+  createdAt         DateTime       @default(now()) @map("created_at")
+  updatedAt         DateTime       @updatedAt @map("updated_at")
+
+  campaign        Campaign        @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  contact         Contact         @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  campaignContact CampaignContact @relation(fields: [campaignContactId], references: [id], onDelete: Cascade)
+  emailAccount    EmailAccount?   @relation(fields: [emailAccountId], references: [id], onDelete: SetNull)
+  events          EmailEvent[]
+
+  @@index([campaignId])
+  @@index([contactId])
+  @@index([emailAccountId])
+  @@index([providerMessageId])
+  @@index([providerThreadId])
+  @@index([status])
+  @@index([scheduledAt])
+  @@index([recipient])
+  @@index([trackingId])
+  @@map("email_messages")
+}
+
+model EmailEvent {
+  id             Int            @id @default(autoincrement())
+  emailMessageId Int?           @map("email_message_id")
+  campaignId     Int?           @map("campaign_id")
+  contactId      Int?           @map("contact_id")
+  emailAccountId Int?           @map("email_account_id")
+  eventType      EmailEventType @map("event_type")
+  details        Json           @default("{}")
+  createdAt      DateTime       @default(now()) @map("created_at")
+
+  emailMessage EmailMessage? @relation(fields: [emailMessageId], references: [id], onDelete: Cascade)
+  campaign     Campaign?     @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  contact      Contact?      @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  emailAccount EmailAccount? @relation(fields: [emailAccountId], references: [id], onDelete: SetNull)
+
+  @@index([emailMessageId])
+  @@index([campaignId])
+  @@index([contactId])
+  @@index([emailAccountId])
+  @@map("email_events")
+}
+
+model SystemSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("system_settings")
+}
+
+model SystemLog {
+  id             Int      @id @default(autoincrement())
+  level          LogLevel
+  component      String
+  message        String
+  requestId      String?  @map("request_id")
+  campaignId     Int?     @map("campaign_id")
+  contactId      Int?     @map("contact_id")
+  emailMessageId Int?     @map("email_message_id")
+  accountId      Int?     @map("account_id")
+  operation      String?
+  durationMs     Int?     @map("duration_ms")
+  errorCode      String?  @map("error_code")
+  context        Json     @default("{}")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@index([campaignId])
+  @@map("system_logs")
+}
