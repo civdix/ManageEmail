@@ -1,8 +1,13 @@
 import { z } from "zod";
+import { normalizePrimaryEmail } from "../utils/email.js";
 
 export const contactCreateSchema = z.object({
   name: z.string().trim().max(200).optional().default(""),
-  email: z.string().trim().email("Valid email address is required").toLowerCase(),
+  email: z
+    .string()
+    .trim()
+    .transform((v) => normalizePrimaryEmail(v))
+    .pipe(z.string().email("Valid email address is required")),
   company: z.string().trim().max(200).optional().default(""),
   role: z.string().trim().max(200).optional().default(""),
   job_url: z

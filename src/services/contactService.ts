@@ -1,5 +1,6 @@
 import type { Readable } from "node:stream";
 import type { IContactRepository } from "../repositories/interfaces.js";
+import { normalizePrimaryEmail } from "../utils/email.js";
 import type { AppLogger } from "../utils/logger.js";
 import { NotFoundError } from "../utils/errors.js";
 import { previewCsvImportStream } from "./csvService.js";
@@ -40,7 +41,7 @@ export function createContactService(
     }) {
       return contactRepo.createOrUpdate({
         name: input.name,
-        email: input.email,
+        email: normalizePrimaryEmail(input.email),
         company: input.company,
         role: input.role,
         jobUrl: input.job_url,

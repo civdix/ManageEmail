@@ -10,6 +10,7 @@ import {
   RateLimitError,
   ValidationError,
 } from "../utils/errors.js";
+import { normalizePrimaryEmail } from "../utils/email.js";
 import type { AppLogger } from "../utils/logger.js";
 
 const MAX_RETRY_ATTEMPTS = 3;
@@ -362,12 +363,15 @@ export function createSendWorker({
           isDryRun: boolean;
         };
 
+        const primaryRecipient = normalizePrimaryEmail(
+          candidate.message.recipient,
+        );
         if (jobConfig.dryRun) {
           console.log(
             [
               "[DRY RUN]",
               `Account: ${accountPick.account.email}`,
-              `To: ${candidate.message.recipient}`,
+              `To: ${primaryRecipient}`,
               `Subject: ${rendered.subject}`,
               `Scheduled: ${formatScheduledLog(candidate.message.scheduledAt, candidate.campaign.timezone)}`,
               "No email sent.",
@@ -390,7 +394,7 @@ export function createSendWorker({
           }
           const res = await gmailService.sendEmail({
             account: accountPick.account,
-            to: candidate.message.recipient,
+            to: primaryRecipient,
             subject: rendered.subject,
             textBody: rendered.body,
             htmlBody,
@@ -638,12 +642,13 @@ export function createSendWorker({
             isDryRun: boolean;
           };
 
+          const primaryRecipient = normalizePrimaryEmail(msg.recipient);
           if (jobConfig.dryRun) {
             console.log(
               [
                 "[DRY RUN - IMMEDIATE]",
                 `Account: ${accountPick.account.email}`,
-                `To: ${msg.recipient}`,
+                `To: ${primaryRecipient}`,
                 `Subject: ${msg.subject}`,
                 "No email sent.",
               ].join("\n"),
@@ -662,7 +667,7 @@ export function createSendWorker({
             }
             const res = await gmailService.sendEmail({
               account: accountPick.account,
-              to: msg.recipient,
+              to: primaryRecipient,
               subject: msg.subject,
               textBody: msg.body,
               htmlBody,

@@ -8,6 +8,7 @@ import {
   assertEmailTransition,
   canTransitionEmailStatus,
 } from "../src/models/emailStateMachine.js";
+import { normalizePrimaryEmail } from "../src/utils/email.js";
 
 describe("CSV streaming parser, validation, and email state machine", () => {
   it("parses arbitrary column order, BOM, quoted commas, and escaped quotes via csv-parse", async () => {
@@ -75,6 +76,30 @@ describe("CSV streaming parser, validation, and email state machine", () => {
     );
     expect(missing.valid).toBe(false);
     expect(missing.missingVariables).toEqual(["role"]);
+  });
+
+  it("strips +tag subaddressing to primary email during normalization and deduplication", async () => {
+    expect(normalizePrimaryEmail("Alice.Smith+LinkedIn@Gmail.com")).toBe(
+      "alice.smith@gmail.com",
+    );
+    expect(normalizePrimaryEmail("bob+src1+src2@company.com")).toBe(
+      "bob@company.com",
+    );
+    expect(normalizePrimaryEmail("+bad@gmail.com")).toBe("");
+
+    const csv = [
+      "name,email,company,role",
+      "Alice One,alice+linkedin@gmail.com,Acme,SDE",
+      "Alice Two,alice+jobboard@gmail.com,Acme,SDE",
+      "Bob,bob+referral@corp.io,Corp,PM",
+    ].join("\n");
+
+    const preview = await previewCsvImportStream(csv);
+    expect(preview.summary.totalRows).toBe(3);
+    expect(preview.summary.validRows).toBe(2);
+    expect(preview.summary.duplicateRows).toBe(1);
+    expect(preview.validContacts[0].email).toBe("alice@gmail.com");
+    expect(preview.validContacts[1].email).toBe("bob@corp.io");
   });
 
   it("enforces centralized EmailStateMachine valid and invalid transitions", () => {

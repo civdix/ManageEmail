@@ -1,6 +1,7 @@
 import { Readable } from "node:stream";
 import { parse } from "csv-parse";
 import { csvNormalizedRowSchema } from "../models/validationSchemas.js";
+import { normalizePrimaryEmail } from "../utils/email.js";
 import { ValidationError } from "../utils/errors.js";
 
 const HEADER_ALIASES: Record<string, string[]> = {
@@ -190,9 +191,9 @@ export async function previewCsvImportStream(
       const contact = {
         rowNumber: rowIndex,
         name: normalizeField(mapping.name ? rawRecord[mapping.name] : ""),
-        email: normalizeField(
+        email: normalizePrimaryEmail(
           mapping.email ? rawRecord[mapping.email] : "",
-        ).toLowerCase(),
+        ),
         company: normalizeField(
           mapping.company ? rawRecord[mapping.company] : "",
         ),
