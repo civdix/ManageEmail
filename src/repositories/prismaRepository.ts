@@ -32,6 +32,19 @@ import type {
   ReplyPollCandidate,
 } from "./interfaces.js";
 
+const CONTACT_SCALAR_SELECT = {
+  id: true,
+  name: true,
+  email: true,
+  company: true,
+  role: true,
+  jobUrl: true,
+  linkedinUrl: true,
+  source: true,
+  createdAt: true,
+  updatedAt: true,
+} as const;
+
 function mapContact(row: any): ContactRecord {
   return {
     ...row,
@@ -159,7 +172,8 @@ export function createPrismaRepositories(
       const where = buildContactWhere(filters);
       const rows = await prisma.contact.findMany({
         where,
-        include: {
+        select: {
+          ...CONTACT_SCALAR_SELECT,
           campaignContacts: {
             where: {
               ...(filters.campaignId ? { campaignId: filters.campaignId } : {}),
@@ -168,8 +182,19 @@ export function createPrismaRepositories(
                 : {}),
             },
             include: {
-              campaign: true,
-              emailMessage: true,
+              campaign: { select: { name: true } },
+              emailMessage: {
+                select: {
+                  id: true,
+                  openedAt: true,
+                  lastOpenedAt: true,
+                  openCount: true,
+                  bouncedAt: true,
+                  providerThreadId: true,
+                  providerMessageId: true,
+                  replySnippet: true,
+                },
+              },
             },
           },
         },
@@ -246,6 +271,7 @@ export function createPrismaRepositories(
           domain: filters.domain,
           excludeCampaignId: filters.excludeCampaignId,
         }),
+        select: CONTACT_SCALAR_SELECT,
         orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
         take: limit,
         skip: offset,
@@ -875,8 +901,23 @@ export function createPrismaRepositories(
             : {}),
         },
         include: {
-          contact: true,
-          emailMessage: { include: { emailAccount: true } },
+          contact: { select: CONTACT_SCALAR_SELECT },
+          emailMessage: {
+            select: {
+              id: true,
+              subject: true,
+              body: true,
+              providerMessageId: true,
+              providerThreadId: true,
+              openedAt: true,
+              lastOpenedAt: true,
+              openCount: true,
+              bouncedAt: true,
+              replySnippet: true,
+              isDryRun: true,
+              emailAccount: { select: { email: true } },
+            },
+          },
         },
         orderBy: [{ scheduledAt: "asc" }, { id: "asc" }],
         ...(options?.limit !== undefined ? { take: options.limit } : {}),

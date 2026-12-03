@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { google } from "googleapis";
+import { OAuth2Client } from "google-auth-library";
 import type { JobConfig } from "../config/jobEnv.js";
 import type { IAccountRepository } from "../repositories/interfaces.js";
 import type { CampaignAttachmentData, EmailAccountRecord } from "../types/domain.js";
@@ -222,7 +222,7 @@ function classifyGoogleApiError(err: any): ProviderError {
 
 export function createGoogleApisAdapter(jobConfig: JobConfig): GmailClientAdapter {
   function createOAuthClient() {
-    return new google.auth.OAuth2(
+    return new OAuth2Client(
       jobConfig.gmailClientId,
       jobConfig.gmailClientSecret,
       jobConfig.gmailRedirectUri,
@@ -251,7 +251,7 @@ export function createGoogleApisAdapter(jobConfig: JobConfig): GmailClientAdapte
         }
       });
     }
-    return google.gmail({ version: "v1", auth });
+    return auth;
   }
 
   return {
@@ -303,9 +303,11 @@ export function createGoogleApisAdapter(jobConfig: JobConfig): GmailClientAdapte
     async getProfileEmail(accessToken) {
       const auth = createOAuthClient();
       auth.setCredentials({ access_token: accessToken });
-      const gmail = google.gmail({ version: "v1", auth });
       try {
-        const res = await gmail.users.getProfile({ userId: "me" });
+        const res = await auth.request<{ emailAddress?: string }>({
+          url: "https://gmail.googleapis.com/gmail/v1/users/me/profile",
+          method: "GET",
+        });
         return res.data.emailAddress || "";
       } catch (err) {
         throw classifyGoogleApiError(err);
@@ -313,11 +315,12 @@ export function createGoogleApisAdapter(jobConfig: JobConfig): GmailClientAdapte
     },
 
     async sendMessage(tokens, raw, onTokensRefreshed) {
-      const gmail = makeAuthedClient(tokens, onTokensRefreshed);
+      const auth = makeAuthedClient(tokens, onTokensRefreshed);
       try {
-        const res = await gmail.users.messages.send({
-          userId: "me",
-          requestBody: { raw },
+        const res = await auth.request<{ id?: string; threadId?: string }>({
+          url: "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+          method: "POST",
+          data: { raw },
         });
         return {
           id: res.data.id || "",
@@ -329,13 +332,25 @@ export function createGoogleApisAdapter(jobConfig: JobConfig): GmailClientAdapte
     },
 
     async getThread(tokens, threadId, onTokensRefreshed) {
-      const gmail = makeAuthedClient(tokens, onTokensRefreshed);
+      const auth = makeAuthedClient(tokens, onTokensRefreshed);
       try {
-        const res = await gmail.users.threads.get({
-          userId: "me",
-          id: threadId,
-          format: "metadata",
-          metadataHeaders: ["From", "Subject", "Date", "Message-ID", "In-Reply-To", "X-Failed-Recipients"],
+        const url = new URL(
+          `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(threadId)}`,
+        );
+        url.searchParams.set("format", "metadata");
+        for (const hdr of [
+          "From",
+          "Subject",
+          "Date",
+          "Message-ID",
+          "In-Reply-To",
+          "X-Failed-Recipients",
+        ]) {
+          url.searchParams.append("metadataHeaders", hdr);
+        }
+        const res = await auth.request({
+          url: url.toString(),
+          method: "GET",
         });
         return res.data;
       } catch (err) {
@@ -344,12 +359,12 @@ export function createGoogleApisAdapter(jobConfig: JobConfig): GmailClientAdapte
     },
 
     async listMessages(tokens, query, maxResults, onTokensRefreshed) {
-      const gmail = makeAuthedClient(tokens, onTokensRefreshed);
+      const auth = makeAuthedClient(tokens, onTokensRefreshed);
       try {
-        const res = await gmail.users.messages.list({
-          userId: "me",
-          q: query,
-          maxResults,
+        const res = await auth.request({
+          url: "https://gmail.googleapis.com/gmail/v1/users/me/messages",
+          method: "GET",
+          params: { q: query, maxResults },
         });
         return res.data;
       } catch (err) {
