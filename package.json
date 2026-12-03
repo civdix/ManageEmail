@@ -17,6 +17,7 @@
     "db:migrate": "node prisma/run-prisma.mjs migrate dev",
     "db:studio": "node prisma/run-prisma.mjs studio",
     "db:query": "node prisma/query.mjs",
+    "db:copy": "node prisma/copy-db.mjs",
     "db:seed": "npx tsx prisma/seed.ts",
     "check-credentials": "node check-credentials.js",
     "test": "vitest run"

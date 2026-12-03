@@ -113,4 +113,16 @@ describe("CSV streaming parser, validation, and email state machine", () => {
       /Invalid email job status transition/,
     );
   });
+
+  it("omits standard mapped columns from raw customFields while preserving extra columns", async () => {
+    const csv = [
+      "name,email,company,role,team",
+      "Priya,priya@corp.com,Corp,SDE,Payments",
+      "Rahul,rahul@corp.com,Corp,PM,",
+    ].join("\n");
+
+    const preview = await previewCsvImportStream(csv);
+    expect(preview.validContacts[0].raw).toEqual({ team: "Payments" });
+    expect(preview.validContacts[1].raw).toEqual({});
+  });
 });

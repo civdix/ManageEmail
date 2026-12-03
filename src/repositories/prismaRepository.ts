@@ -1685,6 +1685,10 @@ export function createPrismaRepositories(
     },
   };
 
+  let lastLogPruneMs = 0;
+  const LOG_RETENTION_DAYS = 14;
+  const LOG_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
   const system: ISystemRepository = {
     async getSetting(key, fallback = null) {
       const row = await prisma.systemSetting.findUnique({ where: { key } });
@@ -1721,6 +1725,16 @@ export function createPrismaRepositories(
           context: entry.context as any,
         },
       });
+      const nowMs = Date.now();
+      if (nowMs - lastLogPruneMs > LOG_PRUNE_INTERVAL_MS) {
+        lastLogPruneMs = nowMs;
+        const cutoff = new Date(
+          nowMs - LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000,
+        );
+        prisma.systemLog
+          .deleteMany({ where: { createdAt: { lt: cutoff } } })
+          .catch(() => {});
+      }
     },
 
     async listLogs(filters) {

@@ -157,6 +157,7 @@ export async function previewCsvImportStream(
 
   let headers: string[] = [];
   let mapping: Record<string, string> = {};
+  let mappedColumnNames = new Set<string>();
   const existingEmails = new Set(
     Array.from(options.existingEmails || []).map((e) =>
       String(e).trim().toLowerCase(),
@@ -179,6 +180,11 @@ export async function previewCsvImportStream(
       if (headers.length === 0) {
         headers = cells.map((h, idx) => normalizeField(h) || `column_${idx + 1}`);
         mapping = inferColumnMapping(headers, options.mapping || {});
+        mappedColumnNames = new Set(
+          Object.values(mapping).filter(
+            (v): v is string => typeof v === "string" && v.length > 0,
+          ),
+        );
         continue;
       }
 
@@ -258,9 +264,16 @@ export async function previewCsvImportStream(
         }
       }
 
+      const customRaw: Record<string, string> = {};
+      for (const h of headers) {
+        if (mappedColumnNames.has(h)) continue;
+        const val = normalizeField(rawRecord[h]);
+        if (val) customRaw[h] = val;
+      }
+
       validContacts.push({
         ...contact,
-        raw: rawRecord,
+        raw: customRaw,
         action: alreadyExists ? "update" : "insert",
       });
     }
