@@ -27,6 +27,7 @@ export function createContactService(
         | {
             search?: string;
             domain?: string;
+            excludeCampaignId?: number;
             limit?: number;
             offset?: number;
           } = "",
@@ -37,6 +38,7 @@ export function createContactService(
     async getDirectoryStats(filters?: {
       search?: string;
       domain?: string;
+      excludeCampaignId?: number;
       campaignId?: number;
       status?: string;
     }) {

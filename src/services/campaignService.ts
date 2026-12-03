@@ -375,9 +375,9 @@ export function createCampaignService(
     async duplicateCampaign(campaignId: number) {
       const src = await repos.campaigns.findById(campaignId);
       if (!src) throw new NotFoundError("Campaign not found");
-      const [accounts, contacts, srcAttachment] = await Promise.all([
+      const [accounts, contactIds, srcAttachment] = await Promise.all([
         repos.campaigns.getAccounts(src.id),
-        repos.campaigns.getContactsWithMessages(src.id),
+        repos.campaigns.getContactIds(src.id),
         repos.campaigns.getAttachment(src.id),
       ]);
       const duplicated = await this.createCampaign({
@@ -395,7 +395,7 @@ export function createCampaignService(
         max_interval_seconds: src.maxIntervalSeconds,
         open_tracking_enabled: src.openTrackingEnabled,
         account_ids: accounts.map((a) => a.id),
-        contact_ids: contacts.map((c) => c.id),
+        contact_ids: contactIds,
       });
       if (srcAttachment) {
         await repos.campaigns.setAttachment(duplicated.id, srcAttachment);
@@ -456,11 +456,28 @@ export function createCampaignService(
       return { deleted: true };
     },
 
-    async getCampaignDetails(campaignId: number) {
+    async getCampaignDetails(
+      campaignId: number,
+      options?: { limit?: number; offset?: number; search?: string },
+    ) {
       const campaign = await this.getCampaignById(campaignId);
       if (!campaign) return null;
-      const [contacts, rawEvents] = await Promise.all([
-        repos.campaigns.getContactsWithMessages(campaign.id),
+      const pageLimit = Math.min(500, Math.max(1, Number(options?.limit) || 200));
+      const pageOffset = Math.max(0, Number(options?.offset) || 0);
+      const [contacts, errors, replies, rawEvents] = await Promise.all([
+        repos.campaigns.getContactsWithMessages(campaign.id, {
+          limit: pageLimit,
+          offset: pageOffset,
+          search: options?.search,
+        }),
+        repos.campaigns.getContactsWithMessages(campaign.id, {
+          statuses: ["FAILED", "BOUNCED"],
+          limit: 200,
+        }),
+        repos.campaigns.getContactsWithMessages(campaign.id, {
+          statuses: ["REPLIED"],
+          limit: 200,
+        }),
         repos.campaigns.getEvents(campaign.id, 200),
       ]);
       const events = rawEvents.map((e) => ({
@@ -475,13 +492,15 @@ export function createCampaignService(
         contact_email: e.contact_email,
         contact_name: e.contact_name,
       }));
-      const errors = contacts.filter(
-        (c) =>
-          c.campaign_status === "FAILED" || c.campaign_status === "BOUNCED",
-      );
-      const replies = contacts.filter((c) => c.campaign_status === "REPLIED");
 
-      return { campaign, contacts, events, errors, replies };
+      return {
+        campaign,
+        contacts,
+        contactsTotal: campaign.stats.total_contacts,
+        events,
+        errors,
+        replies,
+      };
     },
 
     async getCampaignMessages(campaignId: number) {

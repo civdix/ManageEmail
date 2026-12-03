@@ -76,6 +76,7 @@ export function createPrismaRepositories(
   function buildContactWhere(filters?: {
     search?: string;
     domain?: string;
+    excludeCampaignId?: number;
     campaignId?: number;
     status?: string;
   }): Prisma.ContactWhereInput | undefined {
@@ -95,6 +96,13 @@ export function createPrismaRepositories(
     if (domainClean) {
       clauses.push({
         email: { endsWith: `@${domainClean}`, mode: "insensitive" },
+      });
+    }
+    if (filters?.excludeCampaignId) {
+      clauses.push({
+        campaignContacts: {
+          none: { campaignId: filters.excludeCampaignId },
+        },
       });
     }
     if (
@@ -207,6 +215,7 @@ export function createPrismaRepositories(
         where: buildContactWhere({
           search: filters.search,
           domain: filters.domain,
+          excludeCampaignId: filters.excludeCampaignId,
         }),
         orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
         take: limit,
@@ -531,38 +540,19 @@ export function createPrismaRepositories(
           },
         });
         if (input.accountIds?.length) {
-          for (const accId of input.accountIds) {
-            await tx.campaignAccount.createMany({
-              data: [{ campaignId: created.id, emailAccountId: accId }],
-              skipDuplicates: true,
-            });
-          }
-        }
-        if (input.contactIds?.length) {
-          for (const cId of input.contactIds) {
-            const exists = await tx.contact.findUnique({
-              where: { id: cId },
-              select: { id: true },
-            });
-            if (!exists) continue;
-            await tx.campaignContact.upsert({
-              where: {
-                campaignId_contactId: {
-                  campaignId: created.id,
-                  contactId: cId,
-                },
-              },
-              update: {},
-              create: {
-                campaignId: created.id,
-                contactId: cId,
-                status: "QUEUED",
-              },
-            });
-          }
+          await tx.campaignAccount.createMany({
+            data: input.accountIds.map((emailAccountId) => ({
+              campaignId: created.id,
+              emailAccountId,
+            })),
+            skipDuplicates: true,
+          });
         }
         return created;
       });
+      if (input.contactIds?.length) {
+        await campaigns.addContacts(row.id, input.contactIds);
+      }
       return mapCampaign(row);
     },
 
@@ -639,47 +629,63 @@ export function createPrismaRepositories(
     },
 
     async getStats(campaignId): Promise<CampaignStats> {
-      const rows = await prisma.campaignContact.findMany({
-        where: { campaignId },
-        include: { emailMessage: { select: { openedAt: true } } },
-      });
-      let queued = 0;
-      let scheduled = 0;
-      let sending = 0;
-      let sent = 0;
-      let failed = 0;
-      let bounced = 0;
-      let cancelled = 0;
-      let replies = 0;
-      let openDetected = 0;
-
-      for (const r of rows) {
-        if (r.status === "QUEUED") queued += 1;
-        else if (r.status === "SCHEDULED") scheduled += 1;
-        else if (r.status === "SENDING") sending += 1;
-        else if (["SENT", "OPENED", "REPLIED"].includes(r.status)) sent += 1;
-        else if (r.status === "FAILED") failed += 1;
-        else if (r.status === "BOUNCED") bounced += 1;
-        else if (r.status === "CANCELLED") cancelled += 1;
-
-        if (r.status === "REPLIED") replies += 1;
-        if (r.emailMessage?.openedAt) openDetected += 1;
-      }
-
-      const total = rows.length;
-      const remaining = Math.max(0, total - sent - failed - bounced - cancelled);
+      const rows = await prisma.$queryRaw<
+        Array<{
+          total_contacts: number;
+          queued: number;
+          scheduled: number;
+          sending: number;
+          sent: number;
+          failed: number;
+          bounced: number;
+          cancelled: number;
+          replies: number;
+          open_detected: number;
+        }>
+      >`
+        SELECT
+          COUNT(*)::int AS total_contacts,
+          COUNT(*) FILTER (WHERE cc.status = 'QUEUED')::int AS queued,
+          COUNT(*) FILTER (WHERE cc.status = 'SCHEDULED')::int AS scheduled,
+          COUNT(*) FILTER (WHERE cc.status = 'SENDING')::int AS sending,
+          COUNT(*) FILTER (WHERE cc.status IN ('SENT', 'OPENED', 'REPLIED'))::int AS sent,
+          COUNT(*) FILTER (WHERE cc.status = 'FAILED')::int AS failed,
+          COUNT(*) FILTER (WHERE cc.status = 'BOUNCED')::int AS bounced,
+          COUNT(*) FILTER (WHERE cc.status = 'CANCELLED')::int AS cancelled,
+          COUNT(*) FILTER (WHERE cc.status = 'REPLIED')::int AS replies,
+          COUNT(*) FILTER (WHERE em.opened_at IS NOT NULL)::int AS open_detected
+        FROM campaign_contacts cc
+        LEFT JOIN email_messages em ON em.campaign_contact_id = cc.id
+        WHERE cc.campaign_id = ${campaignId}
+      `;
+      const row = rows[0] || {
+        total_contacts: 0,
+        queued: 0,
+        scheduled: 0,
+        sending: 0,
+        sent: 0,
+        failed: 0,
+        bounced: 0,
+        cancelled: 0,
+        replies: 0,
+        open_detected: 0,
+      };
+      const remaining = Math.max(
+        0,
+        row.total_contacts - row.sent - row.failed - row.bounced - row.cancelled,
+      );
       return {
-        total_contacts: total,
-        queued,
-        scheduled,
-        sending,
-        sent,
+        total_contacts: row.total_contacts,
+        queued: row.queued,
+        scheduled: row.scheduled,
+        sending: row.sending,
+        sent: row.sent,
         remaining,
-        failed,
-        bounced,
-        cancelled,
-        open_detected: openDetected,
-        replies,
+        failed: row.failed,
+        bounced: row.bounced,
+        cancelled: row.cancelled,
+        open_detected: row.open_detected,
+        replies: row.replies,
       };
     },
 
@@ -766,14 +772,33 @@ export function createPrismaRepositories(
       return { added, blockedSkipped };
     },
 
-    async getContactsWithMessages(campaignId) {
+    async getContactsWithMessages(campaignId, options) {
+      const searchLower = options?.search?.trim().toLowerCase() || "";
       const rows = await prisma.campaignContact.findMany({
-        where: { campaignId },
+        where: {
+          campaignId,
+          ...(options?.statuses?.length
+            ? { status: { in: options.statuses } }
+            : {}),
+          ...(searchLower
+            ? {
+                contact: {
+                  OR: [
+                    { name: { contains: searchLower, mode: "insensitive" } },
+                    { email: { contains: searchLower, mode: "insensitive" } },
+                    { company: { contains: searchLower, mode: "insensitive" } },
+                  ],
+                },
+              }
+            : {}),
+        },
         include: {
           contact: true,
           emailMessage: { include: { emailAccount: true } },
         },
         orderBy: [{ scheduledAt: "asc" }, { id: "asc" }],
+        ...(options?.limit !== undefined ? { take: options.limit } : {}),
+        ...(options?.offset !== undefined ? { skip: options.offset } : {}),
       });
       return rows.map((cc): CampaignContactDetailRow => {
         const em = cc.emailMessage;
@@ -800,6 +825,14 @@ export function createPrismaRepositories(
           sent_from_email: em?.emailAccount?.email ?? null,
         };
       });
+    },
+
+    async getContactIds(campaignId) {
+      const rows = await prisma.campaignContact.findMany({
+        where: { campaignId },
+        select: { contactId: true },
+      });
+      return rows.map((r) => r.contactId);
     },
 
     async getEvents(campaignId, limit = 200) {

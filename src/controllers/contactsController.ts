@@ -96,9 +96,16 @@ export function createContactsController(contactService: ContactService) {
 
     async listUnique(req: Request, res: Response, next: NextFunction) {
       try {
+        const excludeCampaignId = req.query.excludeCampaignId
+          ? Number(req.query.excludeCampaignId)
+          : undefined;
         const filters = {
           search: req.query.search ? String(req.query.search) : undefined,
           domain: req.query.domain ? String(req.query.domain) : undefined,
+          excludeCampaignId:
+            excludeCampaignId && Number.isFinite(excludeCampaignId)
+              ? excludeCampaignId
+              : undefined,
           limit: req.query.limit ? Number(req.query.limit) : undefined,
           offset: req.query.offset ? Number(req.query.offset) : undefined,
         };
@@ -107,6 +114,7 @@ export function createContactsController(contactService: ContactService) {
           contactService.getDirectoryStats({
             search: filters.search,
             domain: filters.domain,
+            excludeCampaignId: filters.excludeCampaignId,
           }),
         ]);
         res.json({ success: true, contacts, ...stats });

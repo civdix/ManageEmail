@@ -41,6 +41,11 @@ export function createCampaignsController(
       try {
         const details = await campaignService.getCampaignDetails(
           Number(req.params.id),
+          {
+            limit: req.query.limit ? Number(req.query.limit) : undefined,
+            offset: req.query.offset ? Number(req.query.offset) : undefined,
+            search: req.query.search ? String(req.query.search) : undefined,
+          },
         );
         if (!details) throw new NotFoundError("Campaign not found");
         res.json({ success: true, ...details });

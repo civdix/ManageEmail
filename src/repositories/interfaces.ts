@@ -104,6 +104,7 @@ export interface IContactRepository {
       | {
           search?: string;
           domain?: string;
+          excludeCampaignId?: number;
           limit?: number;
           offset?: number;
         },
@@ -111,6 +112,7 @@ export interface IContactRepository {
   countContacts(filters?: {
     search?: string;
     domain?: string;
+    excludeCampaignId?: number;
     campaignId?: number;
     status?: string;
   }): Promise<number>;
@@ -240,7 +242,14 @@ export interface ICampaignRepository {
   ): Promise<{ added: number; blockedSkipped: number }>;
   getContactsWithMessages(
     campaignId: number,
+    options?: {
+      statuses?: EmailJobStatus[];
+      search?: string;
+      limit?: number;
+      offset?: number;
+    },
   ): Promise<CampaignContactDetailRow[]>;
+  getContactIds(campaignId: number): Promise<number[]>;
   getEvents(
     campaignId: number,
     limit?: number,

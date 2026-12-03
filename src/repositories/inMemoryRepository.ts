@@ -71,7 +71,7 @@ export function createInMemoryRepositories(): IRepositoryBundle & {
 
   function matchesContactBase(
     c: ContactRecord,
-    filters?: { search?: string; domain?: string },
+    filters?: { search?: string; domain?: string; excludeCampaignId?: number },
   ): boolean {
     const q = (filters?.search || "").trim().toLowerCase();
     if (
@@ -86,6 +86,13 @@ export function createInMemoryRepositories(): IRepositoryBundle & {
     const domainClean = normalizeDomainFilter(filters?.domain);
     if (domainClean && extractEmailDomain(c.email) !== domainClean) {
       return false;
+    }
+    if (filters?.excludeCampaignId) {
+      const inCamp = Array.from(state.campaignContacts.values()).some(
+        (cc) =>
+          cc.campaignId === filters.excludeCampaignId && cc.contactId === c.id,
+      );
+      if (inCamp) return false;
     }
     return true;
   }
@@ -632,9 +639,27 @@ export function createInMemoryRepositories(): IRepositoryBundle & {
       const added = await campaigns.addContacts(campaignId, eligibleIds);
       return { added, blockedSkipped };
     },
-    async getContactsWithMessages(campaignId) {
-      return Array.from(state.campaignContacts.values())
-        .filter((cc) => cc.campaignId === campaignId)
+    async getContactsWithMessages(campaignId, options) {
+      const searchLower = options?.search?.trim().toLowerCase() || "";
+      const rows = Array.from(state.campaignContacts.values())
+        .filter((cc) => {
+          if (cc.campaignId !== campaignId) return false;
+          if (options?.statuses?.length && !options.statuses.includes(cc.status)) {
+            return false;
+          }
+          if (searchLower) {
+            const c = state.contacts.get(cc.contactId);
+            if (
+              !c ||
+              (!c.name.toLowerCase().includes(searchLower) &&
+                !c.email.toLowerCase().includes(searchLower) &&
+                !c.company.toLowerCase().includes(searchLower))
+            ) {
+              return false;
+            }
+          }
+          return true;
+        })
         .map((cc): CampaignContactDetailRow => {
           const contact = state.contacts.get(cc.contactId)!;
           const em = Array.from(state.messages.values()).find(
@@ -666,6 +691,16 @@ export function createInMemoryRepositories(): IRepositoryBundle & {
             sent_from_email: acc?.email ?? null,
           };
         });
+      const offset = Math.max(0, options?.offset ?? 0);
+      if (options?.limit !== undefined) {
+        return rows.slice(offset, offset + Math.max(0, options.limit));
+      }
+      return offset > 0 ? rows.slice(offset) : rows;
+    },
+    async getContactIds(campaignId) {
+      return Array.from(state.campaignContacts.values())
+        .filter((cc) => cc.campaignId === campaignId)
+        .map((cc) => cc.contactId);
     },
     async getEvents(campaignId, limit = 200) {
       return state.events

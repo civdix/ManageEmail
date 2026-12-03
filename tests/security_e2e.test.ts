@@ -400,6 +400,22 @@ describe("Security, .env.job Isolation & Supertest E2E Dry Run", () => {
       expect(selectAllAddRes.status).toBe(200);
       expect(selectAllAddRes.body.added).toBe(1);
       expect(selectAllAddRes.body.blockedSkipped).toBe(1);
+
+      // 16. excludeCampaignId & paginated campaign detail prevent loading all rows into memory
+      const exclRes = await request(app)
+        .get(`/api/contacts/unique?domain=beta.dev&excludeCampaignId=${bulkCampId}`)
+        .set("Cookie", cookie);
+      expect(exclRes.status).toBe(200);
+      expect(exclRes.body.filteredContacts).toBe(1);
+      expect(exclRes.body.contacts.map((c: any) => c.email)).toEqual(["b2@beta.dev"]);
+
+      const pagedCampRes = await request(app)
+        .get(`/api/campaigns/${campId}?limit=1`)
+        .set("Cookie", cookie);
+      expect(pagedCampRes.status).toBe(200);
+      expect(pagedCampRes.body.contacts).toHaveLength(1);
+      expect(pagedCampRes.body.contactsTotal).toBe(3);
+      expect(pagedCampRes.body.campaign.stats.total_contacts).toBe(3);
     } finally {
       if (prevEmailAccounts === undefined) delete process.env.EMAIL_ACCOUNTS;
       else process.env.EMAIL_ACCOUNTS = prevEmailAccounts;

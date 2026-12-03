@@ -359,8 +359,6 @@
     }
   }
 
-  let currentAssignExistingIds = new Set();
-  let currentAssignExistingContacts = [];
   let assignSelectState = {
     domain: "",
     search: "",
@@ -430,31 +428,6 @@
     }
   }
 
-  function countExistingMatchingAssignFilters(domain, search) {
-    const dClean = (domain || "").trim().replace(/^@+/, "").toLowerCase();
-    const q = (search || "").trim().toLowerCase();
-    let count = 0;
-    for (const c of currentAssignExistingContacts) {
-      if (dClean) {
-        const email = String(c.email || "").trim().toLowerCase();
-        const atIdx = email.lastIndexOf("@");
-        const cDomain = atIdx > 0 ? email.slice(atIdx + 1) : "";
-        if (cDomain !== dClean) continue;
-      }
-      if (
-        q &&
-        !String(c.name || "").toLowerCase().includes(q) &&
-        !String(c.email || "").toLowerCase().includes(q) &&
-        !String(c.company || "").toLowerCase().includes(q) &&
-        !String(c.role || "").toLowerCase().includes(q)
-      ) {
-        continue;
-      }
-      count += 1;
-    }
-    return count;
-  }
-
   async function loadAssignContacts() {
     const tbody = document.getElementById("cd-assign-tbody");
     if (!tbody) return;
@@ -463,9 +436,12 @@
     const badgeEl = document.getElementById("cd-assign-count-badge");
     const domain = domainSelect?.value || "";
     const search = searchInput?.value || "";
+    const excludeParam = currentCampaignDetailId
+      ? `&excludeCampaignId=${encodeURIComponent(currentCampaignDetailId)}`
+      : "";
 
     const uniqueRes = await apiJson(
-      `/api/contacts/unique?domain=${encodeURIComponent(domain)}&search=${encodeURIComponent(search)}&limit=500`,
+      `/api/contacts/unique?domain=${encodeURIComponent(domain)}&search=${encodeURIComponent(search)}${excludeParam}&limit=500`,
     );
     populateDomainSelect(
       domainSelect,
@@ -473,17 +449,9 @@
       uniqueRes.totalContacts,
       domain,
     );
-    const unassigned = (uniqueRes.contacts || []).filter(
-      (u) => !currentAssignExistingIds.has(u.id),
-    );
-    const alreadyInCampaignMatching = countExistingMatchingAssignFilters(
-      domain,
-      search,
-    );
-    const filteredTotal = Number(uniqueRes.filteredContacts ?? unassigned.length);
-    const totalAssignable = Math.max(
-      unassigned.length,
-      filteredTotal - alreadyInCampaignMatching,
+    const unassigned = uniqueRes.contacts || [];
+    const totalAssignable = Number(
+      uniqueRes.filteredContacts ?? unassigned.length,
     );
 
     assignSelectState = {
@@ -496,10 +464,7 @@
 
     if (badgeEl) {
       const total = Number(uniqueRes.totalContacts || 0).toLocaleString();
-      badgeEl.textContent =
-        domain || search
-          ? `${unassigned.length} shown (${totalAssignable.toLocaleString()} assignable / ${total} total)`
-          : `${unassigned.length} shown (${totalAssignable.toLocaleString()} assignable / ${total} total)`;
+      badgeEl.textContent = `${unassigned.length} shown (${totalAssignable.toLocaleString()} assignable / ${total} total)`;
     }
     const assignSelectAll = document.getElementById("cd-assign-select-all");
     if (assignSelectAll) assignSelectAll.checked = false;
@@ -550,16 +515,15 @@
       badge.className = `status-pill status-${c.status.toLowerCase()}`;
 
       const actionsEl = document.getElementById("cd-actions");
-      const unsentContacts = (data.contacts || []).filter((row) =>
-        ["QUEUED", "SCHEDULED", "FAILED"].includes(row.campaign_status),
-      );
+      const unsentTotalCount =
+        Number(s.queued || 0) + Number(s.scheduled || 0) + Number(s.failed || 0);
       const btns = [];
       if (["DRAFT", "SCHEDULED"].includes(c.status)) {
         btns.push(`<button class="btn btn-primary" id="cd-start-btn">Start</button>`);
       }
-      if (c.status !== "CANCELLED" && unsentContacts.length > 0) {
+      if (c.status !== "CANCELLED" && unsentTotalCount > 0) {
         btns.push(
-          `<button class="btn btn-primary" id="cd-immediate-send-btn" type="button" title="Send selected or all unsent emails with 1s delay"><i class="fa-solid fa-bolt"></i> <span>Immediate Send (${unsentContacts.length})</span></button>`,
+          `<button class="btn btn-primary" id="cd-immediate-send-btn" type="button" title="Send selected or all unsent emails with 1s delay"><i class="fa-solid fa-bolt"></i> <span>Immediate Send (${unsentTotalCount.toLocaleString()})</span></button>`,
         );
       }
       if (c.status === "RUNNING") {
@@ -583,7 +547,7 @@
           span.textContent =
             checkedCount > 0
               ? `Immediate Send (${checkedCount} selected)`
-              : `Immediate Send All Unsent (${unsentContacts.length})`;
+              : `Immediate Send All Unsent (${unsentTotalCount.toLocaleString()})`;
         }
       };
 
@@ -594,11 +558,11 @@
             document.querySelectorAll(".cd-contact-cb:checked"),
           ).map((cb) => Number(cb.value));
           const targetCount =
-            selectedIds.length > 0 ? selectedIds.length : unsentContacts.length;
+            selectedIds.length > 0 ? selectedIds.length : unsentTotalCount;
           const label =
             selectedIds.length > 0
               ? `${selectedIds.length} selected unsent contact(s)`
-              : `all ${unsentContacts.length} unsent contact(s)`;
+              : `all ${unsentTotalCount.toLocaleString()} unsent contact(s)`;
           if (
             !window.confirm(
               `Immediately send ${label} in this campaign with a 1-second delay between each email?`,
@@ -729,15 +693,12 @@
         };
       }
       const contactsBody = document.getElementById("cd-contacts-tbody");
-      contactsBody.innerHTML =
-        data.contacts.length === 0
-          ? `<tr><td colspan="10" class="text-center">No contacts assigned yet. Use "Add Contacts" tab.</td></tr>`
-          : data.contacts
-              .map((row) => {
-                const canSend = ["QUEUED", "SCHEDULED", "FAILED"].includes(
-                  row.campaign_status,
-                );
-                return `
+      const contactRowsHtml = data.contacts
+        .map((row) => {
+          const canSend = ["QUEUED", "SCHEDULED", "FAILED"].includes(
+            row.campaign_status,
+          );
+          return `
           <tr>
             <td>${
               canSend
@@ -763,8 +724,16 @@
             </td>
           </tr>
         `;
-              })
-              .join("");
+        })
+        .join("");
+      const overflowRow =
+        s.total_contacts > data.contacts.length
+          ? `<tr><td colspan="10" class="text-center muted-note">Showing first ${data.contacts.length} of ${Number(s.total_contacts).toLocaleString()} campaign contacts.</td></tr>`
+          : "";
+      contactsBody.innerHTML =
+        data.contacts.length === 0
+          ? `<tr><td colspan="10" class="text-center">No contacts assigned yet. Use "Add Contacts" tab.</td></tr>`
+          : contactRowsHtml + overflowRow;
 
       contactsBody.querySelectorAll(".cd-contact-cb").forEach((cb) => {
         cb.addEventListener("change", updateImmediateSendLabel);
@@ -847,10 +816,6 @@
               .join("");
 
       // Load assign-contacts list
-      currentAssignExistingContacts = data.contacts || [];
-      currentAssignExistingIds = new Set(
-        currentAssignExistingContacts.map((x) => x.id),
-      );
       await loadAssignContacts();
     } catch (err) {
       alert(err.message);

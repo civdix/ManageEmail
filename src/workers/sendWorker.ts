@@ -521,6 +521,7 @@ export function createSendWorker({
 
     const allContacts = await repos.campaigns.getContactsWithMessages(
       campaign.id,
+      { statuses: ["QUEUED", "SCHEDULED", "FAILED"] },
     );
     const idFilter =
       contactIds && contactIds.length > 0 ? new Set(contactIds) : null;
