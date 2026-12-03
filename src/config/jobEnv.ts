@@ -49,7 +49,7 @@ const rawEnvSchema = z.object({
   DEFAULT_TIMEZONE: z.string().trim().min(1).optional().default("Asia/Kolkata"),
   APP_AUTH_PASSWORD: z.string().optional().default(""),
   APP_AUTH_PASSWORD_HASH: z.string().trim().optional().default(""),
-  HOST: z.string().trim().min(1).optional().default("127.0.0.1"),
+  HOST: z.string().trim().min(1).optional(),
   PORT: z.coerce.number().int().min(1).max(65535).optional().default(3000),
   NODE_ENV: z.string().trim().optional().default("development"),
 });
@@ -168,11 +168,15 @@ export function loadJobConfig(
       .update(`session:${tokenEncryptionKey}`)
       .digest("hex");
 
+  const nodeEnv = validated.NODE_ENV.toLowerCase();
+  const resolvedHost =
+    validated.HOST || (nodeEnv === "production" ? "0.0.0.0" : "127.0.0.1");
+
   return {
     jobEnvExists,
     jobEnvPath,
-    nodeEnv: validated.NODE_ENV.toLowerCase(),
-    host: validated.HOST,
+    nodeEnv,
+    host: resolvedHost,
     port: validated.PORT,
     databaseUrl: validated.DATABASE_URL,
     appBaseUrl,

@@ -550,6 +550,13 @@ export function createInMemoryRepositories(): IRepositoryBundle & {
         replies,
       };
     },
+    async getStatsMap(campaignIds): Promise<Map<number, CampaignStats>> {
+      const map = new Map<number, CampaignStats>();
+      for (const id of campaignIds) {
+        map.set(id, await campaigns.getStats(id));
+      }
+      return map;
+    },
     async getContactCount(campaignId) {
       return Array.from(state.campaignContacts.values()).filter(
         (cc) => cc.campaignId === campaignId,
@@ -561,18 +568,21 @@ export function createInMemoryRepositories(): IRepositoryBundle & {
       );
       return cc ? state.contacts.get(cc.contactId) || null : null;
     },
-    async getPendingContactsForScheduling(campaignId) {
-      return Array.from(state.campaignContacts.values())
+    async getPendingContactsForScheduling(campaignId, options) {
+      const rows = Array.from(state.campaignContacts.values())
         .filter(
           (cc) =>
             cc.campaignId === campaignId &&
-            ["QUEUED", "SCHEDULED"].includes(cc.status),
+            ["QUEUED", "SCHEDULED"].includes(cc.status) &&
+            (!options?.afterId || cc.id > options.afterId),
         )
-        .sort((a, b) => a.id - b.id)
-        .map((cc) => ({
-          campaignContact: cc,
-          contact: state.contacts.get(cc.contactId)!,
-        }));
+        .sort((a, b) => a.id - b.id);
+      const sliced =
+        options?.limit !== undefined ? rows.slice(0, options.limit) : rows;
+      return sliced.map((cc) => ({
+        campaignContact: cc,
+        contact: state.contacts.get(cc.contactId)!,
+      }));
     },
     async getScheduledOrSentTimestamps(campaignId) {
       return Array.from(state.campaignContacts.values())
@@ -844,6 +854,18 @@ export function createInMemoryRepositories(): IRepositoryBundle & {
     async findByCampaign(campaignId) {
       return Array.from(state.messages.values())
         .filter((m) => m.campaignId === campaignId)
+        .sort((a, b) => a.id - b.id);
+    },
+    async findScheduledByContactIds(campaignId, contactIds) {
+      const idSet = new Set(contactIds);
+      return Array.from(state.messages.values())
+        .filter(
+          (m) =>
+            m.campaignId === campaignId &&
+            idSet.has(m.contactId) &&
+            m.status === "SCHEDULED" &&
+            !m.providerMessageId,
+        )
         .sort((a, b) => a.id - b.id);
     },
     async findNextDueScheduled(now): Promise<DueJobCandidate | null> {

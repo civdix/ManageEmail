@@ -294,10 +294,15 @@
         b.addEventListener("click", async () => {
           if (!window.confirm("Start scheduling and sending this campaign?")) return;
           try {
-            await apiJson(`/api/campaigns/${b.dataset.id}/start`, {
+            const res = await apiJson(`/api/campaigns/${b.dataset.id}/start`, {
               method: "POST",
               body: JSON.stringify({}),
             });
+            if (res.schedulingInBackground) {
+              alert(
+                `Campaign started! Initial ${Number(res.scheduledCount || 0).toLocaleString()} email(s) scheduled; remaining contacts are being scheduled in the background.`,
+              );
+            }
             loadCampaigns();
           } catch (err) {
             alert(err.message);
@@ -615,7 +620,15 @@
       document.getElementById("cd-start-btn")?.addEventListener("click", async () => {
         if (!window.confirm("Start this campaign?")) return;
         try {
-          await apiJson(`/api/campaigns/${c.id}/start`, { method: "POST", body: "{}" });
+          const res = await apiJson(`/api/campaigns/${c.id}/start`, {
+            method: "POST",
+            body: "{}",
+          });
+          if (res.schedulingInBackground) {
+            alert(
+              `Campaign started! Initial ${Number(res.scheduledCount || 0).toLocaleString()} email(s) scheduled; remaining contacts are being scheduled in the background.`,
+            );
+          }
           loadCampaignDetail(c.id);
         } catch (err) {
           alert(err.message);

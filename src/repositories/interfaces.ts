@@ -229,10 +229,12 @@ export interface ICampaignRepository {
   delete(id: number): Promise<void>;
   getAccounts(campaignId: number): Promise<EmailAccountRecord[]>;
   getStats(campaignId: number): Promise<CampaignStats>;
+  getStatsMap(campaignIds: number[]): Promise<Map<number, CampaignStats>>;
   getContactCount(campaignId: number): Promise<number>;
   getFirstContact(campaignId: number): Promise<ContactRecord | null>;
   getPendingContactsForScheduling(
     campaignId: number,
+    options?: { afterId?: number; limit?: number },
   ): Promise<Array<{ campaignContact: CampaignContactRecord; contact: ContactRecord }>>;
   getScheduledOrSentTimestamps(campaignId: number): Promise<Date[]>;
   addContacts(campaignId: number, contactIds: number[]): Promise<number>;
@@ -281,6 +283,10 @@ export interface IBlocklistRepository {
 export interface IMessageRepository {
   findById(id: number): Promise<EmailMessageRecord | null>;
   findByCampaign(campaignId: number): Promise<EmailMessageRecord[]>;
+  findScheduledByContactIds(
+    campaignId: number,
+    contactIds: number[],
+  ): Promise<EmailMessageRecord[]>;
   findNextDueScheduled(now: Date): Promise<DueJobCandidate | null>;
   findStuckSending(cutoff: Date): Promise<EmailMessageRecord[]>;
   findThreadsToPollReplies(limit: number): Promise<ReplyPollCandidate[]>;

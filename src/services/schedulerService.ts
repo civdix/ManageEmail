@@ -126,7 +126,7 @@ export function deterministicIntervalSeconds(
   return minVal + Math.round(fraction * (maxVal - minVal));
 }
 
-export function computeSendSlots(input: {
+function computeSendSlotsInternal(input: {
   campaign: {
     id: number;
     timezone?: string;
@@ -147,6 +147,7 @@ export function computeSendSlots(input: {
   };
   contacts: Array<{ id: number }>;
   now?: Date;
+  initialCursorTime?: Date;
   existingSentCountsByDate?: Map<string, number>;
 }) {
   const { campaign, contacts } = input;
@@ -187,9 +188,16 @@ export function computeSendSlots(input: {
     ),
   );
 
-  let cursor = new Date(now.getTime());
+  let cursor =
+    input.initialCursorTime instanceof Date
+      ? new Date(input.initialCursorTime.getTime())
+      : new Date(now.getTime());
   const startDate = campaign.startDate ?? campaign.start_date;
-  if (startDate && /^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
+  if (
+    !input.initialCursorTime &&
+    startDate &&
+    /^\d{4}-\d{2}-\d{2}$/.test(startDate)
+  ) {
     const [sy, sm, sd] = startDate.split("-").map(Number);
     const campaignStartUtc = zonedDateTimeToUtc(
       sy,
@@ -211,7 +219,7 @@ export function computeSendSlots(input: {
 
   const advanceToNextEligibleWindow = (fromDate: Date) => {
     let probe = new Date(fromDate.getTime());
-    for (let safety = 0; safety < 366; safety += 1) {
+    for (let safety = 0; safety < 1500; safety += 1) {
       const p = getZonedParts(probe, timeZone);
       const winStart = zonedDateTimeToUtc(
         p.year,
@@ -253,7 +261,7 @@ export function computeSendSlots(input: {
       );
     }
     throw new ValidationError(
-      "Could not find an eligible sending window within 365 days",
+      "Could not find an eligible sending window within 1500 days",
     );
   };
 
@@ -275,7 +283,33 @@ export function computeSendSlots(input: {
     nextAllowedTime = new Date(slot.getTime() + intervalSec * 1000);
   }
 
-  return slots;
+  return { slots, nextCursorTime: nextAllowedTime, countsByDate };
+}
+
+export function computeSendSlots(input: {
+  campaign: {
+    id: number;
+    timezone?: string;
+    startDate?: string | null;
+    start_date?: string | null;
+    startTime?: string;
+    start_time?: string;
+    endTime?: string;
+    end_time?: string;
+    daysOfWeek?: number[];
+    days_of_week?: number[];
+    dailyLimit?: number;
+    daily_limit?: number;
+    minIntervalSeconds?: number;
+    min_interval_seconds?: number;
+    maxIntervalSeconds?: number;
+    max_interval_seconds?: number;
+  };
+  contacts: Array<{ id: number }>;
+  now?: Date;
+  existingSentCountsByDate?: Map<string, number>;
+}) {
+  return computeSendSlotsInternal(input).slots;
 }
 
 export function createSchedulerService(
@@ -287,9 +321,17 @@ export function createSchedulerService(
   return {
     async scheduleCampaign(
       campaignId: number,
-      options: { now?: Date } = {},
+      options: {
+        now?: Date;
+        batchSize?: number;
+        maxBatches?: number;
+        afterId?: number;
+        initialCursorTime?: Date;
+        countsByDate?: Map<string, number>;
+      } = {},
     ) {
       const now = options.now instanceof Date ? options.now : new Date();
+      const batchSize = Math.max(50, Math.min(1000, options.batchSize || 500));
       const campaign = await campaignRepo.findById(campaignId);
       if (!campaign) throw new NotFoundError("Campaign not found");
 
@@ -300,93 +342,147 @@ export function createSchedulerService(
         );
       }
 
-      const pendingRows = await campaignRepo.getPendingContactsForScheduling(
-        campaign.id,
-      );
       const blockedEmails = blocklistRepo
         ? await blocklistRepo.listBlockedEmails()
         : new Set<string>();
 
-      const validItems: Array<{
-        campaignContactId: number;
-        contactId: number;
-        email: string;
-        subject: string;
-        body: string;
-      }> = [];
-      const invalidItems: Array<{
-        campaignContactId: number;
-        contactId: number;
-        reason: string;
-      }> = [];
-
-      for (const { campaignContact, contact } of pendingRows) {
-        if (blockedEmails.has(normalizePrimaryEmail(contact.email))) {
-          await campaignRepo
-            .cancelContact(campaign.id, contact.id)
-            .catch(() => {});
-          continue;
+      const countsByDate = new Map(options.countsByDate || []);
+      if (!options.countsByDate) {
+        const existingTimestamps =
+          await campaignRepo.getScheduledOrSentTimestamps(campaign.id);
+        const tz = campaign.timezone || "Asia/Kolkata";
+        for (const ts of existingTimestamps) {
+          const key = getZonedParts(ts, tz).dateKey;
+          countsByDate.set(key, (countsByDate.get(key) || 0) + 1);
         }
-        const rendered = renderEmailTemplate(
-          campaign.subjectTemplate,
-          campaign.bodyTemplate,
-          contact as unknown as Record<string, unknown>,
+      }
+
+      let afterId = options.afterId ?? 0;
+      let cursorTime = options.initialCursorTime;
+      let totalScheduledCount = 0;
+      let totalFailedValidationCount = 0;
+      let batchesProcessed = 0;
+      let hasMore = false;
+
+      while (true) {
+        if (
+          options.maxBatches !== undefined &&
+          batchesProcessed >= options.maxBatches
+        ) {
+          const peek = await campaignRepo.getPendingContactsForScheduling(
+            campaign.id,
+            { afterId, limit: 1 },
+          );
+          hasMore = peek.length > 0;
+          break;
+        }
+
+        const pendingRows = await campaignRepo.getPendingContactsForScheduling(
+          campaign.id,
+          { afterId, limit: batchSize },
         );
-        if (!rendered.valid) {
-          invalidItems.push({
-            campaignContactId: campaignContact.id,
-            contactId: contact.id,
-            reason:
-              rendered.missingVariables.length > 0
-                ? `Missing required template variables: ${rendered.missingVariables.join(", ")}`
-                : "Rendered email subject and body cannot be empty",
-          });
-        } else {
-          validItems.push({
-            campaignContactId: campaignContact.id,
-            contactId: contact.id,
-            email: contact.email,
-            subject: rendered.subject,
-            body: rendered.body,
-          });
+        if (pendingRows.length === 0) {
+          break;
+        }
+
+        afterId = pendingRows[pendingRows.length - 1].campaignContact.id;
+        batchesProcessed += 1;
+
+        const validItems: Array<{
+          campaignContactId: number;
+          contactId: number;
+          email: string;
+          subject: string;
+          body: string;
+        }> = [];
+        const invalidItems: Array<{
+          campaignContactId: number;
+          contactId: number;
+          reason: string;
+        }> = [];
+
+        for (const { campaignContact, contact } of pendingRows) {
+          if (blockedEmails.has(normalizePrimaryEmail(contact.email))) {
+            await campaignRepo
+              .cancelContact(campaign.id, contact.id)
+              .catch(() => {});
+            continue;
+          }
+          const rendered = renderEmailTemplate(
+            campaign.subjectTemplate,
+            campaign.bodyTemplate,
+            contact as unknown as Record<string, unknown>,
+          );
+          if (!rendered.valid) {
+            invalidItems.push({
+              campaignContactId: campaignContact.id,
+              contactId: contact.id,
+              reason:
+                rendered.missingVariables.length > 0
+                  ? `Missing required template variables: ${rendered.missingVariables.join(", ")}`
+                  : "Rendered email subject and body cannot be empty",
+            });
+          } else {
+            validItems.push({
+              campaignContactId: campaignContact.id,
+              contactId: contact.id,
+              email: contact.email,
+              subject: rendered.subject,
+              body: rendered.body,
+            });
+          }
+        }
+
+        const slotResult = computeSendSlotsInternal({
+          campaign,
+          contacts: validItems.map((v) => ({ id: v.contactId })),
+          now,
+          initialCursorTime: cursorTime,
+          existingSentCountsByDate: countsByDate,
+        });
+        cursorTime = slotResult.nextCursorTime;
+        for (const [k, v] of slotResult.countsByDate.entries()) {
+          countsByDate.set(k, v);
+        }
+        const slotMap = new Map(
+          slotResult.slots.map((s) => [s.contactId, s.scheduledAt]),
+        );
+
+        const res = await messageRepo.applyScheduleResults({
+          campaignId: campaign.id,
+          invalid: invalidItems,
+          valid: validItems.map((v) => ({
+            ...v,
+            scheduledAt: slotMap.get(v.contactId)!,
+            trackingId: campaign.openTrackingEnabled
+              ? crypto.randomUUID()
+              : null,
+          })),
+        });
+        totalScheduledCount += res.scheduledCount;
+        totalFailedValidationCount += res.failedValidationCount;
+
+        if (pendingRows.length < batchSize) {
+          break;
         }
       }
-
-      const existingTimestamps = await campaignRepo.getScheduledOrSentTimestamps(
-        campaign.id,
-      );
-      const existingCountsByDate = new Map<string, number>();
-      const tz = campaign.timezone || "Asia/Kolkata";
-      for (const ts of existingTimestamps) {
-        const key = getZonedParts(ts, tz).dateKey;
-        existingCountsByDate.set(key, (existingCountsByDate.get(key) || 0) + 1);
-      }
-
-      const slots = computeSendSlots({
-        campaign,
-        contacts: validItems.map((v) => ({ id: v.contactId })),
-        now,
-        existingSentCountsByDate: existingCountsByDate,
-      });
-      const slotMap = new Map(slots.map((s) => [s.contactId, s.scheduledAt]));
-
-      const result = await messageRepo.applyScheduleResults({
-        campaignId: campaign.id,
-        invalid: invalidItems,
-        valid: validItems.map((v) => ({
-          ...v,
-          scheduledAt: slotMap.get(v.contactId)!,
-          trackingId: campaign.openTrackingEnabled ? crypto.randomUUID() : null,
-        })),
-      });
 
       logger?.info("scheduler", "Scheduled campaign contacts", {
         operation: "schedule_campaign",
         campaign_id: campaign.id,
-        ...result,
+        scheduledCount: totalScheduledCount,
+        failedValidationCount: totalFailedValidationCount,
+        hasMore,
       });
 
-      return result;
+      return {
+        scheduledCount: totalScheduledCount,
+        failedValidationCount: totalFailedValidationCount,
+        hasMore,
+        nextAfterId: afterId,
+        nextCursorTime: cursorTime,
+        countsByDate,
+      };
     },
   };
 }

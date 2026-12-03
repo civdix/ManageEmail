@@ -519,12 +519,15 @@ export function createSendWorker({
       );
     }
 
+    const hasExplicitIds = Array.isArray(contactIds) && contactIds.length > 0;
     const allContacts = await repos.campaigns.getContactsWithMessages(
       campaign.id,
-      { statuses: ["QUEUED", "SCHEDULED", "FAILED"] },
+      {
+        statuses: ["QUEUED", "SCHEDULED", "FAILED"],
+        ...(hasExplicitIds ? {} : { limit: 500 }),
+      },
     );
-    const idFilter =
-      contactIds && contactIds.length > 0 ? new Set(contactIds) : null;
+    const idFilter = hasExplicitIds ? new Set(contactIds) : null;
 
     const blockedEmails = await repos.blocklist.listBlockedEmails();
     const unsentTargets = [];
@@ -604,19 +607,19 @@ export function createSendWorker({
       await repos.campaigns.completeIfNoPending(campaign.id);
     }
 
-    const targetContactIds = new Set(validItems.map((v) => v.contactId));
+    const targetContactIds = validItems.map((v) => v.contactId);
     activeImmediateCampaigns.add(campaign.id);
 
     const runPromise = (async () => {
       try {
       const stats = { sent: 0, failed: scheduledRes.failedValidationCount, stoppedEarly: false };
-      const allMsgs = await repos.messages.findByCampaign(campaign.id);
-      const msgsToSend = allMsgs.filter(
-        (m) =>
-          targetContactIds.has(m.contactId) &&
-          m.status === "SCHEDULED" &&
-          !m.providerMessageId,
+      const msgsToSend = await repos.messages.findScheduledByContactIds(
+        campaign.id,
+        targetContactIds,
       );
+      const cachedAttachment = campaign.attachmentName
+        ? await repos.campaigns.getAttachment(campaign.id)
+        : null;
 
       for (let i = 0; i < msgsToSend.length; i += 1) {
         if (i > 0) {
@@ -669,7 +672,7 @@ export function createSendWorker({
 
         const startedMs = Date.now();
         try {
-          const attachment = await repos.campaigns.getAttachment(campaign.id);
+          const attachment = cachedAttachment;
           let sendResult: {
             providerMessageId: string;
             providerThreadId: string;

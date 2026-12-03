@@ -39,15 +39,44 @@ function mapContact(row: any): ContactRecord {
   };
 }
 
-function mapCampaign(row: any): CampaignRecord {
+const CAMPAIGN_SCALAR_SELECT = {
+  id: true,
+  name: true,
+  description: true,
+  subjectTemplate: true,
+  bodyTemplate: true,
+  status: true,
+  timezone: true,
+  startDate: true,
+  startTime: true,
+  endTime: true,
+  daysOfWeek: true,
+  dailyLimit: true,
+  minIntervalSeconds: true,
+  maxIntervalSeconds: true,
+  openTrackingEnabled: true,
+  attachmentName: true,
+  attachmentMime: true,
+  lastError: true,
+  createdAt: true,
+  updatedAt: true,
+} as const;
+
+function mapCampaign(row: any, attachmentSize?: number): CampaignRecord {
   const { attachmentData, ...rest } = row;
+  const computedSize =
+    attachmentSize !== undefined
+      ? attachmentSize
+      : attachmentData
+        ? Buffer.from(attachmentData).length
+        : 0;
   return {
     ...rest,
     status: row.status as CampaignStatus,
     daysOfWeek: Array.isArray(row.daysOfWeek) ? row.daysOfWeek : [1, 2, 3, 4, 5],
     attachmentName: row.attachmentName ?? null,
     attachmentMime: row.attachmentMime ?? null,
-    attachmentSize: attachmentData ? Buffer.from(attachmentData).length : 0,
+    attachmentSize: computedSize,
   };
 }
 
@@ -498,17 +527,56 @@ export function createPrismaRepositories(
     return added;
   }
 
+  async function hydrateCampaignRows(rows: any[]): Promise<CampaignRecord[]> {
+    if (rows.length === 0) return [];
+    const withAttIds = rows
+      .filter((r) => Boolean(r.attachmentName))
+      .map((r) => r.id as number);
+    const sizeMap = new Map<number, number>();
+    if (withAttIds.length > 0) {
+      const sizeRows = await prisma.$queryRaw<
+        Array<{ id: number; size: number }>
+      >`
+        SELECT id, COALESCE(octet_length(attachment_data), 0)::int AS size
+        FROM campaigns
+        WHERE id = ANY(${withAttIds}::int[]) AND attachment_data IS NOT NULL
+      `;
+      for (const s of sizeRows) sizeMap.set(s.id, s.size);
+    }
+    return rows.map((r) => mapCampaign(r, sizeMap.get(r.id) ?? 0));
+  }
+
+  const EMPTY_CAMPAIGN_STATS: CampaignStats = {
+    total_contacts: 0,
+    queued: 0,
+    scheduled: 0,
+    sending: 0,
+    sent: 0,
+    remaining: 0,
+    failed: 0,
+    bounced: 0,
+    cancelled: 0,
+    open_detected: 0,
+    replies: 0,
+  };
+
   const campaigns: ICampaignRepository = {
     async findAll() {
       const rows = await prisma.campaign.findMany({
+        select: CAMPAIGN_SCALAR_SELECT,
         orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
       });
-      return rows.map(mapCampaign);
+      return hydrateCampaignRows(rows);
     },
 
     async findById(id) {
-      const row = await prisma.campaign.findUnique({ where: { id } });
-      return row ? mapCampaign(row) : null;
+      const row = await prisma.campaign.findUnique({
+        where: { id },
+        select: CAMPAIGN_SCALAR_SELECT,
+      });
+      if (!row) return null;
+      const hydrated = await hydrateCampaignRows([row]);
+      return hydrated[0];
     },
 
     async findRunningIds() {
@@ -522,6 +590,7 @@ export function createPrismaRepositories(
     async create(input) {
       const row = await prisma.$transaction(async (tx) => {
         const created = await tx.campaign.create({
+          select: CAMPAIGN_SCALAR_SELECT,
           data: {
             name: input.name,
             description: input.description,
@@ -553,13 +622,14 @@ export function createPrismaRepositories(
       if (input.contactIds?.length) {
         await campaigns.addContacts(row.id, input.contactIds);
       }
-      return mapCampaign(row);
+      return mapCampaign(row, 0);
     },
 
     async update(id, input) {
       const row = await prisma.$transaction(async (tx) => {
         const updated = await tx.campaign.update({
           where: { id },
+          select: CAMPAIGN_SCALAR_SELECT,
           data: {
             ...(input.name !== undefined ? { name: input.name } : {}),
             ...(input.description !== undefined
@@ -612,7 +682,8 @@ export function createPrismaRepositories(
         }
         return updated;
       });
-      return mapCampaign(row);
+      const [hydrated] = await hydrateCampaignRows([row]);
+      return hydrated;
     },
 
     async delete(id) {
@@ -628,9 +699,17 @@ export function createPrismaRepositories(
       return links.map((l) => mapAccount(l.emailAccount));
     },
 
-    async getStats(campaignId): Promise<CampaignStats> {
+    async getStatsMap(campaignIds): Promise<Map<number, CampaignStats>> {
+      const result = new Map<number, CampaignStats>();
+      const uniqueIds = Array.from(new Set(campaignIds)).filter((id) => id > 0);
+      for (const id of uniqueIds) {
+        result.set(id, { ...EMPTY_CAMPAIGN_STATS });
+      }
+      if (uniqueIds.length === 0) return result;
+
       const rows = await prisma.$queryRaw<
         Array<{
+          campaign_id: number;
           total_contacts: number;
           queued: number;
           scheduled: number;
@@ -644,49 +723,47 @@ export function createPrismaRepositories(
         }>
       >`
         SELECT
+          cc.campaign_id::int AS campaign_id,
           COUNT(*)::int AS total_contacts,
-          COUNT(*) FILTER (WHERE cc.status = 'QUEUED')::int AS queued,
-          COUNT(*) FILTER (WHERE cc.status = 'SCHEDULED')::int AS scheduled,
-          COUNT(*) FILTER (WHERE cc.status = 'SENDING')::int AS sending,
-          COUNT(*) FILTER (WHERE cc.status IN ('SENT', 'OPENED', 'REPLIED'))::int AS sent,
-          COUNT(*) FILTER (WHERE cc.status = 'FAILED')::int AS failed,
-          COUNT(*) FILTER (WHERE cc.status = 'BOUNCED')::int AS bounced,
-          COUNT(*) FILTER (WHERE cc.status = 'CANCELLED')::int AS cancelled,
-          COUNT(*) FILTER (WHERE cc.status = 'REPLIED')::int AS replies,
+          COUNT(*) FILTER (WHERE cc.status::text = 'QUEUED')::int AS queued,
+          COUNT(*) FILTER (WHERE cc.status::text = 'SCHEDULED')::int AS scheduled,
+          COUNT(*) FILTER (WHERE cc.status::text = 'SENDING')::int AS sending,
+          COUNT(*) FILTER (WHERE cc.status::text IN ('SENT', 'OPENED', 'REPLIED'))::int AS sent,
+          COUNT(*) FILTER (WHERE cc.status::text = 'FAILED')::int AS failed,
+          COUNT(*) FILTER (WHERE cc.status::text = 'BOUNCED')::int AS bounced,
+          COUNT(*) FILTER (WHERE cc.status::text = 'CANCELLED')::int AS cancelled,
+          COUNT(*) FILTER (WHERE cc.status::text = 'REPLIED')::int AS replies,
           COUNT(*) FILTER (WHERE em.opened_at IS NOT NULL)::int AS open_detected
         FROM campaign_contacts cc
         LEFT JOIN email_messages em ON em.campaign_contact_id = cc.id
-        WHERE cc.campaign_id = ${campaignId}
+        WHERE cc.campaign_id = ANY(${uniqueIds}::int[])
+        GROUP BY cc.campaign_id
       `;
-      const row = rows[0] || {
-        total_contacts: 0,
-        queued: 0,
-        scheduled: 0,
-        sending: 0,
-        sent: 0,
-        failed: 0,
-        bounced: 0,
-        cancelled: 0,
-        replies: 0,
-        open_detected: 0,
-      };
-      const remaining = Math.max(
-        0,
-        row.total_contacts - row.sent - row.failed - row.bounced - row.cancelled,
-      );
-      return {
-        total_contacts: row.total_contacts,
-        queued: row.queued,
-        scheduled: row.scheduled,
-        sending: row.sending,
-        sent: row.sent,
-        remaining,
-        failed: row.failed,
-        bounced: row.bounced,
-        cancelled: row.cancelled,
-        open_detected: row.open_detected,
-        replies: row.replies,
-      };
+      for (const row of rows) {
+        const remaining = Math.max(
+          0,
+          row.total_contacts - row.sent - row.failed - row.bounced - row.cancelled,
+        );
+        result.set(row.campaign_id, {
+          total_contacts: row.total_contacts,
+          queued: row.queued,
+          scheduled: row.scheduled,
+          sending: row.sending,
+          sent: row.sent,
+          remaining,
+          failed: row.failed,
+          bounced: row.bounced,
+          cancelled: row.cancelled,
+          open_detected: row.open_detected,
+          replies: row.replies,
+        });
+      }
+      return result;
+    },
+
+    async getStats(campaignId): Promise<CampaignStats> {
+      const map = await campaigns.getStatsMap([campaignId]);
+      return map.get(campaignId) || { ...EMPTY_CAMPAIGN_STATS };
     },
 
     async getContactCount(campaignId) {
@@ -702,11 +779,16 @@ export function createPrismaRepositories(
       return cc ? mapContact(cc.contact) : null;
     },
 
-    async getPendingContactsForScheduling(campaignId) {
+    async getPendingContactsForScheduling(campaignId, options) {
       const rows = await prisma.campaignContact.findMany({
-        where: { campaignId, status: { in: ["QUEUED", "SCHEDULED"] } },
+        where: {
+          campaignId,
+          status: { in: ["QUEUED", "SCHEDULED"] },
+          ...(options?.afterId ? { id: { gt: options.afterId } } : {}),
+        },
         include: { contact: true },
         orderBy: { id: "asc" },
+        ...(options?.limit !== undefined ? { take: options.limit } : {}),
       });
       return rows.map((r) => ({
         campaignContact: {
@@ -853,9 +935,11 @@ export function createPrismaRepositories(
     async setStatus(campaignId, status) {
       const row = await prisma.campaign.update({
         where: { id: campaignId },
+        select: CAMPAIGN_SCALAR_SELECT,
         data: { status },
       });
-      return mapCampaign(row);
+      const [hydrated] = await hydrateCampaignRows([row]);
+      return hydrated;
     },
 
     async pauseAllActive() {
@@ -952,25 +1036,27 @@ export function createPrismaRepositories(
     async setAttachment(campaignId, attachment: CampaignAttachmentData) {
       const row = await prisma.campaign.update({
         where: { id: campaignId },
+        select: CAMPAIGN_SCALAR_SELECT,
         data: {
           attachmentName: attachment.filename,
           attachmentMime: attachment.contentType,
           attachmentData: Uint8Array.from(attachment.data),
         },
       });
-      return mapCampaign(row);
+      return mapCampaign(row, attachment.data.length);
     },
 
     async clearAttachment(campaignId) {
       const row = await prisma.campaign.update({
         where: { id: campaignId },
+        select: CAMPAIGN_SCALAR_SELECT,
         data: {
           attachmentName: null,
           attachmentMime: null,
           attachmentData: null,
         },
       });
-      return mapCampaign(row);
+      return mapCampaign(row, 0);
     },
 
     async getAttachment(campaignId) {
@@ -1005,6 +1091,20 @@ export function createPrismaRepositories(
       return rows.map(mapMessage);
     },
 
+    async findScheduledByContactIds(campaignId, contactIds) {
+      if (contactIds.length === 0) return [];
+      const rows = await prisma.emailMessage.findMany({
+        where: {
+          campaignId,
+          contactId: { in: contactIds },
+          status: "SCHEDULED",
+          providerMessageId: null,
+        },
+        orderBy: [{ scheduledAt: "asc" }, { id: "asc" }],
+      });
+      return rows.map(mapMessage);
+    },
+
     async findNextDueScheduled(now): Promise<DueJobCandidate | null> {
       const row = await prisma.emailMessage.findFirst({
         where: {
@@ -1017,7 +1117,7 @@ export function createPrismaRepositories(
         },
         include: {
           contact: true,
-          campaign: true,
+          campaign: { select: CAMPAIGN_SCALAR_SELECT },
           campaignContact: true,
         },
         orderBy: [{ scheduledAt: "asc" }, { id: "asc" }],
@@ -1026,7 +1126,7 @@ export function createPrismaRepositories(
       return {
         message: mapMessage(row),
         contact: mapContact(row.contact),
-        campaign: mapCampaign(row.campaign),
+        campaign: mapCampaign(row.campaign, row.campaign.attachmentName ? 1 : 0),
         campaignContact: {
           ...row.campaignContact,
           status: row.campaignContact.status as EmailJobStatus,
@@ -1105,13 +1205,23 @@ export function createPrismaRepositories(
         failedValidationCount += chunk.length;
       }
 
-      const existingMsgs = await prisma.emailMessage.findMany({
-        where: { campaignId: input.campaignId },
-        select: { id: true, sendKey: true, status: true, trackingId: true },
-      });
-      const existingBySendKey = new Map(
-        existingMsgs.map((m) => [m.sendKey, m]),
+      const existingBySendKey = new Map<
+        string,
+        { id: number; sendKey: string; status: string; trackingId: string | null }
+      >();
+      const allKeys = input.valid.map(
+        (item) => `campaign:${input.campaignId}:contact:${item.contactId}`,
       );
+      for (let i = 0; i < allKeys.length; i += CHUNK_SIZE) {
+        const keyChunk = allKeys.slice(i, i + CHUNK_SIZE);
+        const existingMsgs = await prisma.emailMessage.findMany({
+          where: { campaignId: input.campaignId, sendKey: { in: keyChunk } },
+          select: { id: true, sendKey: true, status: true, trackingId: true },
+        });
+        for (const m of existingMsgs) {
+          existingBySendKey.set(m.sendKey, m);
+        }
+      }
 
       const eligibleValid = input.valid.filter((item) => {
         const sendKey = `campaign:${input.campaignId}:contact:${item.contactId}`;

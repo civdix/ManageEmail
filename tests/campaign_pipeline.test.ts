@@ -627,4 +627,60 @@ describe("Scheduler, Campaign Pipeline, Retries & Reply Detection", () => {
     expect(det?.contacts).toHaveLength(1);
     expect(det?.contacts[0].campaign_status).toBe("CANCELLED");
   });
+
+  it("schedules large campaigns (>500 contacts) in batches in the background without blocking", async () => {
+    const ctx = setupPipelineTest({ dryRun: true });
+    const acc = await ctx.accountService.upsertOAuthAccount({
+      email: "bulk-sender@gmail.com",
+      tokens: {
+        access_token: "tok",
+        refresh_token: "ref",
+        expiry_date: Date.now() + 3600_000,
+      },
+    });
+    const contactIds: number[] = [];
+    for (let i = 1; i <= 620; i += 1) {
+      const c = await ctx.contactService.createOrUpdateContact({
+        name: `User ${i}`,
+        email: `user${i}@example.com`,
+        company: "Acme",
+        role: "Eng",
+        job_url: "",
+        linkedin_url: "",
+        source: "manual",
+      });
+      contactIds.push(c.id);
+    }
+    const camp = await ctx.campaignService.createCampaign({
+      name: "Large Batched Schedule",
+      subject_template: "Hi {{name}}",
+      body_template: "Hello {{name}}",
+      timezone: "UTC",
+      start_time: "00:00",
+      end_time: "23:59",
+      days_of_week: [0, 1, 2, 3, 4, 5, 6],
+      daily_limit: 500,
+      min_interval_seconds: 10,
+      max_interval_seconds: 10,
+      account_ids: [acc.id],
+      contact_ids: contactIds,
+    });
+
+    const t0 = new Date("2026-12-01T00:00:00.000Z");
+    const startRes = await ctx.campaignService.startCampaign(camp.id, { now: t0 });
+    expect(startRes.scheduledCount).toBe(500);
+    expect(startRes.schedulingInBackground).toBe(true);
+
+    // Wait briefly for the remaining 120-row background batch to complete
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const stats = await ctx.repos.campaigns.getStats(camp.id);
+      if (stats.scheduled === 620) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    const finalStats = await ctx.repos.campaigns.getStats(camp.id);
+    expect(finalStats.total_contacts).toBe(620);
+    expect(finalStats.scheduled).toBe(620);
+    expect(finalStats.queued).toBe(0);
+  });
 });

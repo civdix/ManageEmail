@@ -63,6 +63,8 @@ export function createCampaignService(
   sanitizeAccount: (acc: any) => SanitizedEmailAccount,
   logger?: AppLogger,
 ) {
+  const activeSchedulingCampaigns = new Set<number>();
+
   async function hydrateCampaign(c: CampaignRecord) {
     const [stats, accs] = await Promise.all([
       repos.campaigns.getStats(c.id),
@@ -71,10 +73,68 @@ export function createCampaignService(
     return toClientCampaign(c, stats, accs.map(sanitizeAccount));
   }
 
+  function scheduleRemainingInBackground(
+    campaignId: number,
+    allowedStatuses: Array<"RUNNING" | "SCHEDULED">,
+    initialState: {
+      now?: Date;
+      afterId: number;
+      cursorTime?: Date;
+      countsByDate: Map<string, number>;
+    },
+  ) {
+    if (activeSchedulingCampaigns.has(campaignId)) return;
+    activeSchedulingCampaigns.add(campaignId);
+
+    void (async () => {
+      try {
+        let afterId = initialState.afterId;
+        let cursorTime = initialState.cursorTime;
+        const countsByDate = new Map(initialState.countsByDate);
+
+        while (true) {
+          if (await repos.system.isKillSwitchActive()) break;
+          const fresh = await repos.campaigns.findById(campaignId);
+          if (!fresh || !allowedStatuses.includes(fresh.status as any)) break;
+
+          const nextPass = await schedulerService.scheduleCampaign(campaignId, {
+            now: initialState.now,
+            maxBatches: 1,
+            afterId,
+            initialCursorTime: cursorTime,
+            countsByDate,
+          });
+          afterId = nextPass.nextAfterId;
+          cursorTime = nextPass.nextCursorTime;
+          for (const [k, v] of nextPass.countsByDate.entries()) {
+            countsByDate.set(k, v);
+          }
+          if (!nextPass.hasMore) break;
+        }
+      } catch (err) {
+        logger?.error("campaigns", "Background campaign scheduling failed", {
+          operation: "schedule_campaign_bg",
+          campaign_id: campaignId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        activeSchedulingCampaigns.delete(campaignId);
+      }
+    })();
+  }
+
   return {
     async listCampaigns() {
       const list = await repos.campaigns.findAll();
-      return Promise.all(list.map(hydrateCampaign));
+      if (list.length === 0) return [];
+      const statsMap = await repos.campaigns.getStatsMap(list.map((c) => c.id));
+      return Promise.all(
+        list.map(async (c) => {
+          const accs = await repos.campaigns.getAccounts(c.id);
+          const stats = statsMap.get(c.id) || (await repos.campaigns.getStats(c.id));
+          return toClientCampaign(c, stats, accs.map(sanitizeAccount));
+        }),
+      );
     },
 
     async getCampaignById(campaignId: number) {
@@ -295,20 +355,33 @@ export function createCampaignService(
 
       const scheduleResult = await schedulerService.scheduleCampaign(
         campaign.id,
-        { now: options.now },
+        { now: options.now, maxBatches: 1 },
       );
       const nextStatus = options.scheduleOnly ? "SCHEDULED" : "RUNNING";
       const updated = await repos.campaigns.setStatus(campaign.id, nextStatus);
 
+      if (scheduleResult.hasMore) {
+        scheduleRemainingInBackground(campaign.id, [nextStatus], {
+          now: options.now,
+          afterId: scheduleResult.nextAfterId,
+          cursorTime: scheduleResult.nextCursorTime,
+          countsByDate: scheduleResult.countsByDate,
+        });
+      }
+
       logger?.info("campaigns", `Campaign transitioned to ${nextStatus}`, {
         operation: "start_campaign",
         campaign_id: campaign.id,
-        ...scheduleResult,
+        scheduledCount: scheduleResult.scheduledCount,
+        failedValidationCount: scheduleResult.failedValidationCount,
+        schedulingInBackground: scheduleResult.hasMore,
       });
 
       return {
         campaign: await hydrateCampaign(updated),
-        ...scheduleResult,
+        scheduledCount: scheduleResult.scheduledCount,
+        failedValidationCount: scheduleResult.failedValidationCount,
+        schedulingInBackground: scheduleResult.hasMore,
       };
     },
 
@@ -338,17 +411,29 @@ export function createCampaignService(
       }
       const scheduleResult = await schedulerService.scheduleCampaign(
         campaign.id,
-        { now: options.now },
+        { now: options.now, maxBatches: 1 },
       );
       const updated = await repos.campaigns.setStatus(campaign.id, "RUNNING");
+      if (scheduleResult.hasMore) {
+        scheduleRemainingInBackground(campaign.id, ["RUNNING"], {
+          now: options.now,
+          afterId: scheduleResult.nextAfterId,
+          cursorTime: scheduleResult.nextCursorTime,
+          countsByDate: scheduleResult.countsByDate,
+        });
+      }
       logger?.info("campaigns", "Campaign resumed", {
         operation: "resume_campaign",
         campaign_id: campaign.id,
-        ...scheduleResult,
+        scheduledCount: scheduleResult.scheduledCount,
+        failedValidationCount: scheduleResult.failedValidationCount,
+        schedulingInBackground: scheduleResult.hasMore,
       });
       return {
         campaign: await hydrateCampaign(updated),
-        ...scheduleResult,
+        scheduledCount: scheduleResult.scheduledCount,
+        failedValidationCount: scheduleResult.failedValidationCount,
+        schedulingInBackground: scheduleResult.hasMore,
       };
     },
 
