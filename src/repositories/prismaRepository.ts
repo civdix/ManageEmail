@@ -455,6 +455,40 @@ export function createPrismaRepositories(
     },
   };
 
+  async function bulkInsertCampaignContacts(
+    campaignId: number,
+    eligibleIds: number[],
+  ): Promise<number> {
+    let added = 0;
+    const CHUNK_SIZE = 1000;
+    const uniqueIds = Array.from(new Set(eligibleIds));
+    for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+      const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+      if (chunk.length === 0) continue;
+      const created = await prisma.campaignContact.createManyAndReturn({
+        data: chunk.map((contactId) => ({
+          campaignId,
+          contactId,
+          status: "QUEUED",
+        })),
+        skipDuplicates: true,
+        select: { contactId: true },
+      });
+      if (created.length > 0) {
+        await prisma.emailEvent.createMany({
+          data: created.map((r) => ({
+            campaignId,
+            contactId: r.contactId,
+            eventType: "queued",
+            details: {},
+          })),
+        });
+        added += created.length;
+      }
+    }
+    return added;
+  }
+
   const campaigns: ICampaignRepository = {
     async findAll() {
       const rows = await prisma.campaign.findMany({
@@ -705,31 +739,31 @@ export function createPrismaRepositories(
         const validIds = validContacts
           .filter((c) => !blockedEmails.has(normalizePrimaryEmail(c.email)))
           .map((c) => c.id);
-        if (validIds.length === 0) continue;
-
-        const created = await prisma.campaignContact.createManyAndReturn({
-          data: validIds.map((contactId) => ({
-            campaignId,
-            contactId,
-            status: "QUEUED",
-          })),
-          skipDuplicates: true,
-          select: { contactId: true },
-        });
-
-        if (created.length > 0) {
-          await prisma.emailEvent.createMany({
-            data: created.map((r) => ({
-              campaignId,
-              contactId: r.contactId,
-              eventType: "queued",
-              details: {},
-            })),
-          });
-          added += created.length;
-        }
+        added += await bulkInsertCampaignContacts(campaignId, validIds);
       }
       return added;
+    },
+
+    async addMatchingContacts(campaignId, filters) {
+      const blockedEmails = await blocklist.listBlockedEmails();
+      const matchingContacts = await prisma.contact.findMany({
+        where: buildContactWhere({
+          search: filters.search,
+          domain: filters.domain,
+        }),
+        select: { id: true, email: true },
+      });
+      let blockedSkipped = 0;
+      const eligibleIds: number[] = [];
+      for (const c of matchingContacts) {
+        if (blockedEmails.has(normalizePrimaryEmail(c.email))) {
+          blockedSkipped += 1;
+          continue;
+        }
+        eligibleIds.push(c.id);
+      }
+      const added = await bulkInsertCampaignContacts(campaignId, eligibleIds);
+      return { added, blockedSkipped };
     },
 
     async getContactsWithMessages(campaignId) {

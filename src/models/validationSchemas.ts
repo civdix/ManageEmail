@@ -161,9 +161,21 @@ export const accountPatchSchema = z.object({
   display_name: z.string().trim().max(200).optional(),
 });
 
-export const campaignContactsAddSchema = z.object({
-  contact_ids: z.array(z.coerce.number().int().positive()).min(1),
-});
+export const campaignContactsAddSchema = z
+  .object({
+    contact_ids: z.array(z.coerce.number().int().positive()).min(1).optional(),
+    select_all_matching: z.boolean().optional(),
+    domain: z.string().trim().max(255).optional(),
+    search: z.string().trim().max(255).optional(),
+  })
+  .refine(
+    (d) =>
+      d.select_all_matching === true ||
+      (Array.isArray(d.contact_ids) && d.contact_ids.length > 0),
+    {
+      message: "Provide contact_ids or select_all_matching: true",
+    },
+  );
 
 export const immediateSendSchema = z.object({
   contact_ids: z.array(z.coerce.number().int().positive()).optional(),

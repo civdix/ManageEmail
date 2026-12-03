@@ -63,10 +63,18 @@ export function createCampaignsController(
 
     async addContacts(req: Request, res: Response, next: NextFunction) {
       try {
-        const result = await campaignService.addContactsToCampaign(
-          Number(req.params.id),
-          req.body.contact_ids,
-        );
+        const result = req.body.select_all_matching
+          ? await campaignService.addMatchingContactsToCampaign(
+              Number(req.params.id),
+              {
+                domain: req.body.domain,
+                search: req.body.search,
+              },
+            )
+          : await campaignService.addContactsToCampaign(
+              Number(req.params.id),
+              req.body.contact_ids,
+            );
         res.json({ success: true, ...result });
       } catch (err) {
         next(err);

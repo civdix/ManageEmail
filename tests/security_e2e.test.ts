@@ -372,6 +372,34 @@ describe("Security, .env.job Isolation & Supertest E2E Dry Run", () => {
         .set("Cookie", cookie);
       expect(overviewRes.status).toBe(200);
       expect(overviewRes.body.uniqueContacts).toBe(4);
+
+      // 15. Bulk select_all_matching contact assignment (respecting domain filter & blocklist)
+      await request(app)
+        .post("/api/contacts")
+        .set("Cookie", cookie)
+        .send({ name: "B1", email: "b1@beta.dev", company: "Beta", role: "Eng" });
+      await request(app)
+        .post("/api/contacts")
+        .set("Cookie", cookie)
+        .send({ name: "B2", email: "b2@beta.dev", company: "Beta", role: "Eng" });
+      await request(app)
+        .post("/api/blocklist")
+        .set("Cookie", cookie)
+        .send({ email: "b2@beta.dev", reason: "No contact" });
+
+      const bulkCampRes = await request(app)
+        .post("/api/campaigns")
+        .set("Cookie", cookie)
+        .send({ name: "Bulk Beta Campaign" });
+      const bulkCampId = bulkCampRes.body.campaign.id;
+
+      const selectAllAddRes = await request(app)
+        .post(`/api/campaigns/${bulkCampId}/contacts`)
+        .set("Cookie", cookie)
+        .send({ select_all_matching: true, domain: "beta.dev" });
+      expect(selectAllAddRes.status).toBe(200);
+      expect(selectAllAddRes.body.added).toBe(1);
+      expect(selectAllAddRes.body.blockedSkipped).toBe(1);
     } finally {
       if (prevEmailAccounts === undefined) delete process.env.EMAIL_ACCOUNTS;
       else process.env.EMAIL_ACCOUNTS = prevEmailAccounts;

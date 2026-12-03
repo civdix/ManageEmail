@@ -360,6 +360,100 @@
   }
 
   let currentAssignExistingIds = new Set();
+  let currentAssignExistingContacts = [];
+  let assignSelectState = {
+    domain: "",
+    search: "",
+    shownAssignable: 0,
+    totalAssignable: 0,
+    selectAllMatching: false,
+  };
+
+  function updateAssignSelectionUi() {
+    const banner = document.getElementById("cd-assign-select-banner");
+    const addBtn = document.getElementById("cd-add-selected-contacts-btn");
+    const selectAllCb = document.getElementById("cd-assign-select-all");
+    const checkedVisible = document.querySelectorAll(".cd-assign-cb:checked").length;
+
+    if (addBtn) {
+      if (assignSelectState.selectAllMatching) {
+        addBtn.textContent = `Add All ${assignSelectState.totalAssignable.toLocaleString()} Contacts to Campaign`;
+      } else if (checkedVisible > 0) {
+        addBtn.textContent = `Add Selected (${checkedVisible}) to Campaign`;
+      } else {
+        addBtn.textContent = "Add Selected to Campaign";
+      }
+    }
+
+    if (!banner) return;
+    if (assignSelectState.selectAllMatching) {
+      banner.style.display = "flex";
+      banner.style.alignItems = "center";
+      banner.style.justifyContent = "space-between";
+      banner.style.gap = "0.75rem";
+      banner.innerHTML = `
+        <span>All <strong>${assignSelectState.totalAssignable.toLocaleString()}</strong> matching assignable contacts${assignSelectState.domain ? ` in <code>@${esc(assignSelectState.domain)}</code>` : ""} are selected.</span>
+        <button type="button" id="cd-clear-all-matching-btn" class="btn btn-secondary btn-xs">Clear selection</button>
+      `;
+      document
+        .getElementById("cd-clear-all-matching-btn")
+        ?.addEventListener("click", () => {
+          assignSelectState.selectAllMatching = false;
+          if (selectAllCb) selectAllCb.checked = false;
+          document.querySelectorAll(".cd-assign-cb").forEach((cb) => {
+            cb.checked = false;
+          });
+          updateAssignSelectionUi();
+        });
+    } else if (
+      selectAllCb?.checked &&
+      assignSelectState.shownAssignable > 0 &&
+      assignSelectState.totalAssignable > assignSelectState.shownAssignable
+    ) {
+      banner.style.display = "flex";
+      banner.style.alignItems = "center";
+      banner.style.justifyContent = "space-between";
+      banner.style.gap = "0.75rem";
+      banner.innerHTML = `
+        <span>All <strong>${assignSelectState.shownAssignable.toLocaleString()}</strong> shown contacts on this page are selected.</span>
+        <button type="button" id="cd-select-all-matching-btn" class="btn btn-primary btn-xs">Select all ${assignSelectState.totalAssignable.toLocaleString()} matching contacts</button>
+      `;
+      document
+        .getElementById("cd-select-all-matching-btn")
+        ?.addEventListener("click", () => {
+          assignSelectState.selectAllMatching = true;
+          updateAssignSelectionUi();
+        });
+    } else {
+      banner.style.display = "none";
+      banner.innerHTML = "";
+    }
+  }
+
+  function countExistingMatchingAssignFilters(domain, search) {
+    const dClean = (domain || "").trim().replace(/^@+/, "").toLowerCase();
+    const q = (search || "").trim().toLowerCase();
+    let count = 0;
+    for (const c of currentAssignExistingContacts) {
+      if (dClean) {
+        const email = String(c.email || "").trim().toLowerCase();
+        const atIdx = email.lastIndexOf("@");
+        const cDomain = atIdx > 0 ? email.slice(atIdx + 1) : "";
+        if (cDomain !== dClean) continue;
+      }
+      if (
+        q &&
+        !String(c.name || "").toLowerCase().includes(q) &&
+        !String(c.email || "").toLowerCase().includes(q) &&
+        !String(c.company || "").toLowerCase().includes(q) &&
+        !String(c.role || "").toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+      count += 1;
+    }
+    return count;
+  }
 
   async function loadAssignContacts() {
     const tbody = document.getElementById("cd-assign-tbody");
@@ -382,13 +476,30 @@
     const unassigned = (uniqueRes.contacts || []).filter(
       (u) => !currentAssignExistingIds.has(u.id),
     );
+    const alreadyInCampaignMatching = countExistingMatchingAssignFilters(
+      domain,
+      search,
+    );
+    const filteredTotal = Number(uniqueRes.filteredContacts ?? unassigned.length);
+    const totalAssignable = Math.max(
+      unassigned.length,
+      filteredTotal - alreadyInCampaignMatching,
+    );
+
+    assignSelectState = {
+      domain,
+      search,
+      shownAssignable: unassigned.length,
+      totalAssignable,
+      selectAllMatching: false,
+    };
+
     if (badgeEl) {
       const total = Number(uniqueRes.totalContacts || 0).toLocaleString();
-      const filtered = Number(uniqueRes.filteredContacts ?? unassigned.length).toLocaleString();
       badgeEl.textContent =
         domain || search
-          ? `${unassigned.length} assignable (${filtered} matching / ${total} total)`
-          : `${unassigned.length} shown (${total} total contacts)`;
+          ? `${unassigned.length} shown (${totalAssignable.toLocaleString()} assignable / ${total} total)`
+          : `${unassigned.length} shown (${totalAssignable.toLocaleString()} assignable / ${total} total)`;
     }
     const assignSelectAll = document.getElementById("cd-assign-select-all");
     if (assignSelectAll) assignSelectAll.checked = false;
@@ -409,6 +520,14 @@
         `,
             )
             .join("");
+
+    tbody.querySelectorAll(".cd-assign-cb").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        if (!cb.checked) assignSelectState.selectAllMatching = false;
+        updateAssignSelectionUi();
+      });
+    });
+    updateAssignSelectionUi();
   }
 
   // Campaign Detail Page
@@ -728,7 +847,10 @@
               .join("");
 
       // Load assign-contacts list
-      currentAssignExistingIds = new Set(data.contacts.map((x) => x.id));
+      currentAssignExistingContacts = data.contacts || [];
+      currentAssignExistingIds = new Set(
+        currentAssignExistingContacts.map((x) => x.id),
+      );
       await loadAssignContacts();
     } catch (err) {
       alert(err.message);
@@ -766,14 +888,58 @@
   document
     .getElementById("cd-assign-select-all")
     ?.addEventListener("change", (e) => {
+      if (!e.target.checked) assignSelectState.selectAllMatching = false;
       document.querySelectorAll(".cd-assign-cb").forEach((cb) => {
         cb.checked = e.target.checked;
       });
+      updateAssignSelectionUi();
     });
 
   document
     .getElementById("cd-add-selected-contacts-btn")
     ?.addEventListener("click", async () => {
+      const btn = document.getElementById("cd-add-selected-contacts-btn");
+      if (assignSelectState.selectAllMatching) {
+        const filterDesc = assignSelectState.domain
+          ? ` matching @${assignSelectState.domain}`
+          : assignSelectState.search
+            ? ` matching "${assignSelectState.search}"`
+            : "";
+        if (
+          !window.confirm(
+            `Add all ${assignSelectState.totalAssignable.toLocaleString()} assignable contacts${filterDesc} to this campaign?`,
+          )
+        ) {
+          return;
+        }
+        try {
+          if (btn) {
+            btn.disabled = true;
+            btn.textContent = "Adding contacts...";
+          }
+          const res = await apiJson(
+            `/api/campaigns/${currentCampaignDetailId}/contacts`,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                select_all_matching: true,
+                domain: assignSelectState.domain || undefined,
+                search: assignSelectState.search || undefined,
+              }),
+            },
+          );
+          alert(
+            `Added ${Number(res.added || 0).toLocaleString()} contact(s) to campaign.${res.blockedSkipped > 0 ? ` ${res.blockedSkipped} skipped due to Global Blocklist.` : ""}`,
+          );
+          loadCampaignDetail(currentCampaignDetailId);
+        } catch (err) {
+          alert(err.message);
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+        return;
+      }
+
       const ids = Array.from(document.querySelectorAll(".cd-assign-cb:checked")).map(
         (cb) => Number(cb.value),
       );
@@ -782,6 +948,7 @@
         return;
       }
       try {
+        if (btn) btn.disabled = true;
         const res = await apiJson(
           `/api/campaigns/${currentCampaignDetailId}/contacts`,
           {
@@ -797,6 +964,8 @@
         loadCampaignDetail(currentCampaignDetailId);
       } catch (err) {
         alert(err.message);
+      } finally {
+        if (btn) btn.disabled = false;
       }
     });
 

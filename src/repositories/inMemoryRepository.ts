@@ -617,6 +617,21 @@ export function createInMemoryRepositories(): IRepositoryBundle & {
       }
       return added;
     },
+    async addMatchingContacts(campaignId, filters) {
+      const blockedEmails = await blocklist.listBlockedEmails();
+      let blockedSkipped = 0;
+      const eligibleIds: number[] = [];
+      for (const c of state.contacts.values()) {
+        if (!matchesContactBase(c, filters)) continue;
+        if (blockedEmails.has(normalizePrimaryEmail(c.email))) {
+          blockedSkipped += 1;
+          continue;
+        }
+        eligibleIds.push(c.id);
+      }
+      const added = await campaigns.addContacts(campaignId, eligibleIds);
+      return { added, blockedSkipped };
+    },
     async getContactsWithMessages(campaignId) {
       return Array.from(state.campaignContacts.values())
         .filter((cc) => cc.campaignId === campaignId)

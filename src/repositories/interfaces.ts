@@ -234,6 +234,10 @@ export interface ICampaignRepository {
   ): Promise<Array<{ campaignContact: CampaignContactRecord; contact: ContactRecord }>>;
   getScheduledOrSentTimestamps(campaignId: number): Promise<Date[]>;
   addContacts(campaignId: number, contactIds: number[]): Promise<number>;
+  addMatchingContacts(
+    campaignId: number,
+    filters: { search?: string; domain?: string },
+  ): Promise<{ added: number; blockedSkipped: number }>;
   getContactsWithMessages(
     campaignId: number,
   ): Promise<CampaignContactDetailRow[]>;

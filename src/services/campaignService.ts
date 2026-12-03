@@ -220,6 +220,31 @@ export function createCampaignService(
       return { added, blockedSkipped, campaign: await hydrateCampaign(campaign) };
     },
 
+    async addMatchingContactsToCampaign(
+      campaignId: number,
+      filters: { search?: string; domain?: string },
+    ) {
+      const campaign = await repos.campaigns.findById(campaignId);
+      if (!campaign) throw new NotFoundError("Campaign not found");
+      const result = await repos.campaigns.addMatchingContacts(
+        campaign.id,
+        filters,
+      );
+      logger?.info("campaigns", "Added matching contacts to campaign", {
+        operation: "add_matching_contacts",
+        campaign_id: campaign.id,
+        domain: filters.domain || null,
+        search: filters.search || null,
+        added: result.added,
+        blockedSkipped: result.blockedSkipped,
+      });
+      return {
+        added: result.added,
+        blockedSkipped: result.blockedSkipped,
+        campaign: await hydrateCampaign(campaign),
+      };
+    },
+
     async previewCampaignEmail(
       campaignId: number,
       contactId?: number,
