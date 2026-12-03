@@ -502,14 +502,14 @@ export function createCampaignService(
           replies: 0,
         },
       );
-      const [uniqueList, allAccounts, killSwitchActive] = await Promise.all([
-        repos.contacts.findUnique(""),
+      const [uniqueContacts, allAccounts, killSwitchActive] = await Promise.all([
+        repos.contacts.countContacts(),
         repos.accounts.findAll(),
         repos.system.isKillSwitchActive(),
       ]);
       return {
         totals,
-        uniqueContacts: uniqueList.length,
+        uniqueContacts,
         activeAccounts: allAccounts.filter((a) => a.status === "ACTIVE").length,
         killSwitchActive,
         campaigns,

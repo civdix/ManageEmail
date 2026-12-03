@@ -84,15 +84,37 @@ export interface ReplyPollCandidate {
   accountStatus: AccountStatus;
 }
 
+export interface DomainContactCount {
+  domain: string;
+  count: number;
+}
+
 export interface IContactRepository {
   findAll(filters: {
     search?: string;
+    domain?: string;
     campaignId?: number;
     status?: string;
     limit?: number;
     offset?: number;
   }): Promise<ContactListRow[]>;
-  findUnique(search?: string): Promise<ContactRecord[]>;
+  findUnique(
+    searchOrFilters?:
+      | string
+      | {
+          search?: string;
+          domain?: string;
+          limit?: number;
+          offset?: number;
+        },
+  ): Promise<ContactRecord[]>;
+  countContacts(filters?: {
+    search?: string;
+    domain?: string;
+    campaignId?: number;
+    status?: string;
+  }): Promise<number>;
+  listDomainStats(): Promise<DomainContactCount[]>;
   findById(id: number): Promise<ContactRecord | null>;
   listAllEmails(): Promise<string[]>;
   createOrUpdate(input: {

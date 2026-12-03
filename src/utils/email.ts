@@ -15,3 +15,23 @@ export function normalizePrimaryEmail(raw: unknown): string {
   if (!primaryLocal) return "";
   return `${primaryLocal}@${domainPart}`;
 }
+
+/**
+ * Normalize a domain filter string (trim, strip leading `@`, lowercase).
+ */
+export function normalizeDomainFilter(raw: unknown): string {
+  return String(raw ?? "")
+    .trim()
+    .replace(/^@+/, "")
+    .toLowerCase();
+}
+
+/**
+ * Extract the lowercase domain portion of an email address, or empty string if invalid.
+ */
+export function extractEmailDomain(email: unknown): string {
+  const normalized = String(email ?? "").trim().toLowerCase();
+  const atIdx = normalized.lastIndexOf("@");
+  if (atIdx <= 0 || atIdx === normalized.length - 1) return "";
+  return normalized.slice(atIdx + 1);
+}

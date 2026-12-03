@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
 import type {
   AccountStatus,
   AuthStatus,
@@ -12,7 +12,10 @@ import type {
   LogLevel,
 } from "../types/domain.js";
 import { assertEmailTransition } from "../models/emailStateMachine.js";
-import { normalizePrimaryEmail } from "../utils/email.js";
+import {
+  normalizeDomainFilter,
+  normalizePrimaryEmail,
+} from "../utils/email.js";
 import { NotFoundError } from "../utils/errors.js";
 import type {
   CampaignContactDetailRow,
@@ -70,22 +73,55 @@ export function createPrismaRepositories(
     databaseUrl ? { datasources: { db: { url: databaseUrl } } } : undefined,
   );
 
+  function buildContactWhere(filters?: {
+    search?: string;
+    domain?: string;
+    campaignId?: number;
+    status?: string;
+  }): Prisma.ContactWhereInput | undefined {
+    const clauses: Prisma.ContactWhereInput[] = [];
+    const searchLower = filters?.search?.trim().toLowerCase() || "";
+    if (searchLower) {
+      clauses.push({
+        OR: [
+          { name: { contains: searchLower, mode: "insensitive" } },
+          { email: { contains: searchLower, mode: "insensitive" } },
+          { company: { contains: searchLower, mode: "insensitive" } },
+          { role: { contains: searchLower, mode: "insensitive" } },
+        ],
+      });
+    }
+    const domainClean = normalizeDomainFilter(filters?.domain);
+    if (domainClean) {
+      clauses.push({
+        email: { endsWith: `@${domainClean}`, mode: "insensitive" },
+      });
+    }
+    if (
+      filters?.campaignId ||
+      (filters?.status && filters.status !== "ALL")
+    ) {
+      clauses.push({
+        campaignContacts: {
+          some: {
+            ...(filters.campaignId ? { campaignId: filters.campaignId } : {}),
+            ...(filters.status && filters.status !== "ALL"
+              ? { status: filters.status.toUpperCase() as EmailJobStatus }
+              : {}),
+          },
+        },
+      });
+    }
+    return clauses.length > 0 ? { AND: clauses } : undefined;
+  }
+
   const contacts: IContactRepository = {
     async findAll(filters) {
       const limit = Math.min(500, Math.max(1, Number(filters.limit) || 200));
       const offset = Math.max(0, Number(filters.offset) || 0);
-      const searchLower = filters.search?.trim().toLowerCase() || "";
+      const where = buildContactWhere(filters);
       const rows = await prisma.contact.findMany({
-        where: searchLower
-          ? {
-              OR: [
-                { name: { contains: searchLower, mode: "insensitive" } },
-                { email: { contains: searchLower, mode: "insensitive" } },
-                { company: { contains: searchLower, mode: "insensitive" } },
-                { role: { contains: searchLower, mode: "insensitive" } },
-              ],
-            }
-          : undefined,
+        where,
         include: {
           campaignContacts: {
             where: {
@@ -160,23 +196,43 @@ export function createPrismaRepositories(
       return flattened;
     },
 
-    async findUnique(search = "") {
-      const q = search.trim();
+    async findUnique(searchOrFilters = "") {
+      const filters =
+        typeof searchOrFilters === "string"
+          ? { search: searchOrFilters }
+          : searchOrFilters || {};
+      const limit = Math.min(2000, Math.max(1, Number(filters.limit) || 500));
+      const offset = Math.max(0, Number(filters.offset) || 0);
       const rows = await prisma.contact.findMany({
-        where: q
-          ? {
-              OR: [
-                { name: { contains: q, mode: "insensitive" } },
-                { email: { contains: q, mode: "insensitive" } },
-                { company: { contains: q, mode: "insensitive" } },
-                { role: { contains: q, mode: "insensitive" } },
-              ],
-            }
-          : undefined,
+        where: buildContactWhere({
+          search: filters.search,
+          domain: filters.domain,
+        }),
         orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
-        take: 500,
+        take: limit,
+        skip: offset,
       });
       return rows.map(mapContact);
+    },
+
+    async countContacts(filters) {
+      return prisma.contact.count({
+        where: buildContactWhere(filters),
+      });
+    },
+
+    async listDomainStats() {
+      const rows = await prisma.$queryRaw<
+        Array<{ domain: string; count: number }>
+      >`
+        SELECT split_part(lower(email), '@', 2) AS domain, COUNT(*)::int AS count
+        FROM contacts
+        WHERE email LIKE '%@%'
+        GROUP BY 1
+        ORDER BY count DESC, domain ASC
+        LIMIT 300
+      `;
+      return rows.filter((r) => Boolean(r.domain));
     },
 
     async findById(id) {

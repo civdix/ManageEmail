@@ -69,16 +69,26 @@ export function createContactsController(contactService: ContactService) {
   return {
     async list(req: Request, res: Response, next: NextFunction) {
       try {
-        const contacts = await contactService.listContacts({
+        const filters = {
           search: req.query.search ? String(req.query.search) : undefined,
+          domain: req.query.domain ? String(req.query.domain) : undefined,
           campaignId: req.query.campaignId
             ? Number(req.query.campaignId)
             : undefined,
           status: req.query.status ? String(req.query.status) : undefined,
           limit: req.query.limit ? Number(req.query.limit) : undefined,
           offset: req.query.offset ? Number(req.query.offset) : undefined,
-        });
-        res.json({ success: true, contacts });
+        };
+        const [contacts, stats] = await Promise.all([
+          contactService.listContacts(filters),
+          contactService.getDirectoryStats({
+            search: filters.search,
+            domain: filters.domain,
+            campaignId: filters.campaignId,
+            status: filters.status,
+          }),
+        ]);
+        res.json({ success: true, contacts, ...stats });
       } catch (err) {
         next(err);
       }
@@ -86,10 +96,20 @@ export function createContactsController(contactService: ContactService) {
 
     async listUnique(req: Request, res: Response, next: NextFunction) {
       try {
-        const contacts = await contactService.listUniqueContacts(
-          String(req.query.search || ""),
-        );
-        res.json({ success: true, contacts });
+        const filters = {
+          search: req.query.search ? String(req.query.search) : undefined,
+          domain: req.query.domain ? String(req.query.domain) : undefined,
+          limit: req.query.limit ? Number(req.query.limit) : undefined,
+          offset: req.query.offset ? Number(req.query.offset) : undefined,
+        };
+        const [contacts, stats] = await Promise.all([
+          contactService.listUniqueContacts(filters),
+          contactService.getDirectoryStats({
+            search: filters.search,
+            domain: filters.domain,
+          }),
+        ]);
+        res.json({ success: true, contacts, ...stats });
       } catch (err) {
         next(err);
       }

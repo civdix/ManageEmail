@@ -11,7 +11,11 @@ import type {
   SystemLogRecord,
 } from "../types/domain.js";
 import { assertEmailTransition } from "../models/emailStateMachine.js";
-import { normalizePrimaryEmail } from "../utils/email.js";
+import {
+  extractEmailDomain,
+  normalizeDomainFilter,
+  normalizePrimaryEmail,
+} from "../utils/email.js";
 import { NotFoundError } from "../utils/errors.js";
 import type {
   CampaignContactDetailRow,
@@ -65,20 +69,32 @@ export function createInMemoryRepositories(): IRepositoryBundle & {
     logs: [] as SystemLogRecord[],
   };
 
+  function matchesContactBase(
+    c: ContactRecord,
+    filters?: { search?: string; domain?: string },
+  ): boolean {
+    const q = (filters?.search || "").trim().toLowerCase();
+    if (
+      q &&
+      !c.name.toLowerCase().includes(q) &&
+      !c.email.toLowerCase().includes(q) &&
+      !c.company.toLowerCase().includes(q) &&
+      !c.role.toLowerCase().includes(q)
+    ) {
+      return false;
+    }
+    const domainClean = normalizeDomainFilter(filters?.domain);
+    if (domainClean && extractEmailDomain(c.email) !== domainClean) {
+      return false;
+    }
+    return true;
+  }
+
   const contacts: IContactRepository = {
     async findAll(filters) {
-      const q = (filters.search || "").trim().toLowerCase();
       const out: ContactListRow[] = [];
       for (const c of state.contacts.values()) {
-        if (
-          q &&
-          !c.name.toLowerCase().includes(q) &&
-          !c.email.toLowerCase().includes(q) &&
-          !c.company.toLowerCase().includes(q) &&
-          !c.role.toLowerCase().includes(q)
-        ) {
-          continue;
-        }
+        if (!matchesContactBase(c, filters)) continue;
         const ccs = Array.from(state.campaignContacts.values()).filter((cc) => {
           if (cc.contactId !== c.id) return false;
           if (filters.campaignId && cc.campaignId !== filters.campaignId)
@@ -146,18 +162,53 @@ export function createInMemoryRepositories(): IRepositoryBundle & {
       return out.slice(filters.offset || 0, (filters.offset || 0) + (filters.limit || 200));
     },
 
-    async findUnique(search = "") {
-      const q = search.trim().toLowerCase();
+    async findUnique(searchOrFilters = "") {
+      const filters =
+        typeof searchOrFilters === "string"
+          ? { search: searchOrFilters }
+          : searchOrFilters || {};
+      const limit = Math.min(2000, Math.max(1, Number(filters.limit) || 500));
+      const offset = Math.max(0, Number(filters.offset) || 0);
       return Array.from(state.contacts.values())
-        .filter(
-          (c) =>
-            !q ||
-            c.name.toLowerCase().includes(q) ||
-            c.email.toLowerCase().includes(q) ||
-            c.company.toLowerCase().includes(q) ||
-            c.role.toLowerCase().includes(q),
-        )
-        .sort((a, b) => b.id - a.id);
+        .filter((c) => matchesContactBase(c, filters))
+        .sort((a, b) => b.id - a.id)
+        .slice(offset, offset + limit);
+    },
+
+    async countContacts(filters) {
+      let total = 0;
+      for (const c of state.contacts.values()) {
+        if (!matchesContactBase(c, filters)) continue;
+        if (
+          filters?.campaignId ||
+          (filters?.status && filters.status !== "ALL")
+        ) {
+          const hasMatchingCc = Array.from(state.campaignContacts.values()).some(
+            (cc) =>
+              cc.contactId === c.id &&
+              (!filters.campaignId || cc.campaignId === filters.campaignId) &&
+              (!filters.status ||
+                filters.status === "ALL" ||
+                cc.status === filters.status.toUpperCase()),
+          );
+          if (!hasMatchingCc) continue;
+        }
+        total += 1;
+      }
+      return total;
+    },
+
+    async listDomainStats() {
+      const counts = new Map<string, number>();
+      for (const c of state.contacts.values()) {
+        const domain = extractEmailDomain(c.email);
+        if (!domain) continue;
+        counts.set(domain, (counts.get(domain) || 0) + 1);
+      }
+      return Array.from(counts.entries())
+        .map(([domain, count]) => ({ domain, count }))
+        .sort((a, b) => b.count - a.count || a.domain.localeCompare(b.domain))
+        .slice(0, 300);
     },
 
     async findById(id) {

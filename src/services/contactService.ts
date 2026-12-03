@@ -12,6 +12,7 @@ export function createContactService(
   return {
     async listContacts(filters: {
       search?: string;
+      domain?: string;
       campaignId?: number;
       status?: string;
       limit?: number;
@@ -20,8 +21,31 @@ export function createContactService(
       return contactRepo.findAll(filters);
     },
 
-    async listUniqueContacts(search = "") {
-      return contactRepo.findUnique(search);
+    async listUniqueContacts(
+      searchOrFilters:
+        | string
+        | {
+            search?: string;
+            domain?: string;
+            limit?: number;
+            offset?: number;
+          } = "",
+    ) {
+      return contactRepo.findUnique(searchOrFilters);
+    },
+
+    async getDirectoryStats(filters?: {
+      search?: string;
+      domain?: string;
+      campaignId?: number;
+      status?: string;
+    }) {
+      const [totalContacts, filteredContacts, domains] = await Promise.all([
+        contactRepo.countContacts(),
+        contactRepo.countContacts(filters),
+        contactRepo.listDomainStats(),
+      ]);
+      return { totalContacts, filteredContacts, domains };
     },
 
     async getContactById(id: number) {

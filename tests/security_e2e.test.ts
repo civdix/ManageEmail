@@ -327,6 +327,51 @@ describe("Security, .env.job Isolation & Supertest E2E Dry Run", () => {
         .set("Cookie", cookie);
       expect(unblockRes.status).toBe(200);
       expect(unblockRes.body.removed).toBe(true);
+
+      // 14. Total contacts count and domain-wise filtering
+      const acmeContactRes = await request(app)
+        .post("/api/contacts")
+        .set("Cookie", cookie)
+        .send({
+          name: "Priya",
+          email: "priya@acme.io",
+          company: "Acme",
+          role: "SWE",
+        });
+      expect(acmeContactRes.status).toBe(201);
+
+      const allContactsRes = await request(app)
+        .get("/api/contacts")
+        .set("Cookie", cookie);
+      expect(allContactsRes.status).toBe(200);
+      expect(allContactsRes.body.totalContacts).toBe(4);
+      expect(allContactsRes.body.domains).toEqual([
+        { domain: "tech.com", count: 3 },
+        { domain: "acme.io", count: 1 },
+      ]);
+
+      const acmeOnlyRes = await request(app)
+        .get("/api/contacts?domain=@acme.io")
+        .set("Cookie", cookie);
+      expect(acmeOnlyRes.status).toBe(200);
+      expect(acmeOnlyRes.body.totalContacts).toBe(4);
+      expect(acmeOnlyRes.body.filteredContacts).toBe(1);
+      expect(acmeOnlyRes.body.contacts).toHaveLength(1);
+      expect(acmeOnlyRes.body.contacts[0].email).toBe("priya@acme.io");
+
+      const uniqueTechRes = await request(app)
+        .get("/api/contacts/unique?domain=tech.com")
+        .set("Cookie", cookie);
+      expect(uniqueTechRes.status).toBe(200);
+      expect(uniqueTechRes.body.totalContacts).toBe(4);
+      expect(uniqueTechRes.body.filteredContacts).toBe(3);
+      expect(uniqueTechRes.body.contacts).toHaveLength(3);
+
+      const overviewRes = await request(app)
+        .get("/api/campaigns/dashboard/overview")
+        .set("Cookie", cookie);
+      expect(overviewRes.status).toBe(200);
+      expect(overviewRes.body.uniqueContacts).toBe(4);
     } finally {
       if (prevEmailAccounts === undefined) delete process.env.EMAIL_ACCOUNTS;
       else process.env.EMAIL_ACCOUNTS = prevEmailAccounts;

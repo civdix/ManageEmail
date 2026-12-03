@@ -155,6 +155,12 @@
     try {
       const data = await apiJson("/api/campaigns/dashboard/overview");
       const t = data.totals;
+      const totalContactsEl = document.getElementById("m-total-contacts");
+      if (totalContactsEl) {
+        totalContactsEl.textContent = Number(
+          data.uniqueContacts ?? 0,
+        ).toLocaleString();
+      }
       document.getElementById("m-contacts").textContent = t.contacts;
       document.getElementById("m-queued").textContent = t.queued;
       document.getElementById("m-scheduled").textContent = t.scheduled;
@@ -334,6 +340,75 @@
     } catch (err) {
       tbody.innerHTML = `<tr><td colspan="8" class="text-center error-text">${esc(err.message)}</td></tr>`;
     }
+  }
+
+  function populateDomainSelect(selectEl, domains, totalContacts, selectedDomain) {
+    if (!selectEl) return;
+    const opts = [
+      `<option value="">All Domains (${Number(totalContacts || 0).toLocaleString()})</option>`,
+      ...(domains || []).map(
+        (d) =>
+          `<option value="${esc(d.domain)}">@${esc(d.domain)} (${Number(d.count || 0).toLocaleString()})</option>`,
+      ),
+    ];
+    selectEl.innerHTML = opts.join("");
+    if (selectedDomain && (domains || []).some((d) => d.domain === selectedDomain)) {
+      selectEl.value = selectedDomain;
+    } else {
+      selectEl.value = "";
+    }
+  }
+
+  let currentAssignExistingIds = new Set();
+
+  async function loadAssignContacts() {
+    const tbody = document.getElementById("cd-assign-tbody");
+    if (!tbody) return;
+    const domainSelect = document.getElementById("cd-assign-domain-filter");
+    const searchInput = document.getElementById("cd-assign-search-input");
+    const badgeEl = document.getElementById("cd-assign-count-badge");
+    const domain = domainSelect?.value || "";
+    const search = searchInput?.value || "";
+
+    const uniqueRes = await apiJson(
+      `/api/contacts/unique?domain=${encodeURIComponent(domain)}&search=${encodeURIComponent(search)}&limit=500`,
+    );
+    populateDomainSelect(
+      domainSelect,
+      uniqueRes.domains,
+      uniqueRes.totalContacts,
+      domain,
+    );
+    const unassigned = (uniqueRes.contacts || []).filter(
+      (u) => !currentAssignExistingIds.has(u.id),
+    );
+    if (badgeEl) {
+      const total = Number(uniqueRes.totalContacts || 0).toLocaleString();
+      const filtered = Number(uniqueRes.filteredContacts ?? unassigned.length).toLocaleString();
+      badgeEl.textContent =
+        domain || search
+          ? `${unassigned.length} assignable (${filtered} matching / ${total} total)`
+          : `${unassigned.length} shown (${total} total contacts)`;
+    }
+    const assignSelectAll = document.getElementById("cd-assign-select-all");
+    if (assignSelectAll) assignSelectAll.checked = false;
+
+    tbody.innerHTML =
+      unassigned.length === 0
+        ? `<tr><td colspan="5" class="text-center">No matching unassigned contacts (try clearing filters or import more on the Contacts page).</td></tr>`
+        : unassigned
+            .map(
+              (u) => `
+          <tr>
+            <td><input type="checkbox" class="cd-assign-cb" value="${u.id}"></td>
+            <td>${esc(u.name)}</td>
+            <td>${esc(u.email)}</td>
+            <td>${esc(u.company)}</td>
+            <td>${esc(u.role)}</td>
+          </tr>
+        `,
+            )
+            .join("");
   }
 
   // Campaign Detail Page
@@ -653,27 +728,8 @@
               .join("");
 
       // Load assign-contacts list
-      const uniqueRes = await apiJson("/api/contacts/unique");
-      const existingIds = new Set(data.contacts.map((x) => x.id));
-      const unassigned = (uniqueRes.contacts || []).filter(
-        (u) => !existingIds.has(u.id),
-      );
-      document.getElementById("cd-assign-tbody").innerHTML =
-        unassigned.length === 0
-          ? `<tr><td colspan="5" class="text-center">All imported contacts are already in this campaign (or import more on the Contacts page).</td></tr>`
-          : unassigned
-              .map(
-                (u) => `
-          <tr>
-            <td><input type="checkbox" class="cd-assign-cb" value="${u.id}"></td>
-            <td>${esc(u.name)}</td>
-            <td>${esc(u.email)}</td>
-            <td>${esc(u.company)}</td>
-            <td>${esc(u.role)}</td>
-          </tr>
-        `,
-              )
-              .join("");
+      currentAssignExistingIds = new Set(data.contacts.map((x) => x.id));
+      await loadAssignContacts();
     } catch (err) {
       alert(err.message);
     }
@@ -695,6 +751,17 @@
       document.getElementById(btn.dataset.cdTab)?.classList.add("active");
     });
   });
+
+  document
+    .getElementById("cd-assign-domain-filter")
+    ?.addEventListener("change", () => {
+      loadAssignContacts().catch((err) => alert(err.message));
+    });
+  document
+    .getElementById("cd-assign-search-input")
+    ?.addEventListener("input", () => {
+      loadAssignContacts().catch((err) => alert(err.message));
+    });
 
   document
     .getElementById("cd-assign-select-all")
@@ -1145,11 +1212,24 @@
     const tbody = document.getElementById("outreach-contacts-tbody");
     if (!tbody) return;
     const status = document.getElementById("contacts-status-filter")?.value || "ALL";
+    const domainSelect = document.getElementById("contacts-domain-filter");
+    const domain = domainSelect?.value || "";
     const search = document.getElementById("contacts-search-input")?.value || "";
+    const totalBadge = document.getElementById("contacts-total-badge");
     try {
       const data = await apiJson(
-        `/api/contacts?status=${encodeURIComponent(status)}&search=${encodeURIComponent(search)}`,
+        `/api/contacts?status=${encodeURIComponent(status)}&domain=${encodeURIComponent(domain)}&search=${encodeURIComponent(search)}`,
       );
+      populateDomainSelect(domainSelect, data.domains, data.totalContacts, domain);
+      if (totalBadge) {
+        const total = Number(data.totalContacts ?? 0);
+        const filtered = Number(data.filteredContacts ?? data.contacts?.length ?? 0);
+        const shown = (data.contacts || []).length;
+        totalBadge.textContent =
+          domain || search || (status && status !== "ALL")
+            ? `${shown} shown (${filtered.toLocaleString()} matching / ${total.toLocaleString()} total)`
+            : `Total: ${total.toLocaleString()} (${shown} shown)`;
+      }
       if (!data.contacts || data.contacts.length === 0) {
         tbody.innerHTML = `<tr><td colspan="11" class="text-center"><div class="empty-state"><i class="fa-solid fa-address-book"></i><p>No matching outreach contacts.</p></div></td></tr>`;
         return;
@@ -1228,6 +1308,9 @@
     }
   }
 
+  document
+    .getElementById("contacts-domain-filter")
+    ?.addEventListener("change", loadContacts);
   document
     .getElementById("contacts-status-filter")
     ?.addEventListener("change", loadContacts);
