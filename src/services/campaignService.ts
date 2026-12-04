@@ -6,10 +6,12 @@ import type {
   IMessageRepository,
   ISystemRepository,
 } from "../repositories/interfaces.js";
-import type {
-  CampaignAttachmentData,
-  CampaignRecord,
-  SanitizedEmailAccount,
+import {
+  CAMPAIGN_STATUSES,
+  EMAIL_JOB_STATUSES,
+  type CampaignAttachmentData,
+  type CampaignRecord,
+  type SanitizedEmailAccount,
 } from "../types/domain.js";
 import { normalizePrimaryEmail } from "../utils/email.js";
 import type { AppLogger } from "../utils/logger.js";
@@ -17,6 +19,43 @@ import { NotFoundError, ValidationError } from "../utils/errors.js";
 import { renderEmailTemplate } from "./templateService.js";
 import type { SchedulerService } from "./schedulerService.js";
 import { isValidTimeZone, parseTimeHm } from "./schedulerService.js";
+
+function parseStatusFilter<T extends string>(
+  raw: string | undefined,
+  allowed: readonly T[],
+  label: string,
+): T | undefined {
+  if (!raw) return undefined;
+  const normalized = raw.trim().toUpperCase();
+  if (!normalized || normalized === "ALL") return undefined;
+  if ((allowed as readonly string[]).includes(normalized)) {
+    return normalized as T;
+  }
+  throw new ValidationError(`Invalid ${label} status: ${raw}`);
+}
+
+function resolvePagination(
+  options: { limit?: number; offset?: number; page?: number } | undefined,
+  defaultLimit: number,
+  maxLimit: number,
+) {
+  const rawLimit = Number(options?.limit);
+  const limit =
+    Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(maxLimit, Math.max(1, Math.floor(rawLimit)))
+      : defaultLimit;
+  const rawPage = Number(options?.page);
+  const hasPage = options?.page !== undefined && Number.isFinite(rawPage) && rawPage > 0;
+  const rawOffset = Number(options?.offset);
+  const offset =
+    options?.offset !== undefined && Number.isFinite(rawOffset)
+      ? Math.max(0, Math.floor(rawOffset))
+      : hasPage
+        ? (Math.floor(rawPage) - 1) * limit
+        : 0;
+  const page = Math.floor(offset / limit) + 1;
+  return { limit, offset, page };
+}
 
 function toClientCampaign(
   c: CampaignRecord,
@@ -125,18 +164,56 @@ export function createCampaignService(
     })();
   }
 
+  async function hydrateCampaignList(list: CampaignRecord[]) {
+    if (list.length === 0) return [];
+    const statsMap = await repos.campaigns.getStatsMap(list.map((c) => c.id));
+    return Promise.all(
+      list.map(async (c) => {
+        const accs = await repos.campaigns.getAccounts(c.id);
+        const stats = statsMap.get(c.id) || (await repos.campaigns.getStats(c.id));
+        return toClientCampaign(c, stats, accs.map(sanitizeAccount));
+      }),
+    );
+  }
+
   return {
     async listCampaigns() {
       const list = await repos.campaigns.findAll();
-      if (list.length === 0) return [];
-      const statsMap = await repos.campaigns.getStatsMap(list.map((c) => c.id));
-      return Promise.all(
-        list.map(async (c) => {
-          const accs = await repos.campaigns.getAccounts(c.id);
-          const stats = statsMap.get(c.id) || (await repos.campaigns.getStats(c.id));
-          return toClientCampaign(c, stats, accs.map(sanitizeAccount));
-        }),
-      );
+      return hydrateCampaignList(list);
+    },
+
+    async listCampaignsPaginated(options?: {
+      status?: string;
+      search?: string;
+      limit?: number;
+      offset?: number;
+      page?: number;
+    }) {
+      const status = parseStatusFilter(options?.status, CAMPAIGN_STATUSES, "campaign");
+      const search = options?.search?.trim() || undefined;
+      const { limit, offset, page } = resolvePagination(options, 20, 200);
+      const hasFilters = Boolean(status || search);
+
+      const [rows, total, filteredCount] = await Promise.all([
+        repos.campaigns.findAll({ status, search, limit, offset }),
+        repos.campaigns.count(),
+        hasFilters ? repos.campaigns.count({ status, search }) : Promise.resolve(-1),
+      ]);
+      const filteredTotal = hasFilters ? filteredCount : total;
+      const campaigns = await hydrateCampaignList(rows);
+      const totalPages = Math.max(1, Math.ceil(filteredTotal / limit));
+      const hasMore = offset + campaigns.length < filteredTotal;
+
+      return {
+        campaigns,
+        total,
+        filteredTotal,
+        limit,
+        offset,
+        page,
+        totalPages,
+        hasMore,
+      };
     },
 
     async getCampaignById(campaignId: number) {
@@ -543,20 +620,84 @@ export function createCampaignService(
       return { deleted: true };
     },
 
+    async getCampaignContacts(
+      campaignId: number,
+      options?: {
+        limit?: number;
+        offset?: number;
+        page?: number;
+        search?: string;
+        status?: string;
+      },
+    ) {
+      const camp = await repos.campaigns.findById(campaignId);
+      if (!camp) throw new NotFoundError("Campaign not found");
+      const status = parseStatusFilter(options?.status, EMAIL_JOB_STATUSES, "contact");
+      const statuses = status ? [status] : undefined;
+      const search = options?.search?.trim() || undefined;
+      const { limit, offset, page } = resolvePagination(options, 50, 500);
+
+      const [contacts, contactsTotal] = await Promise.all([
+        repos.campaigns.getContactsWithMessages(campaignId, {
+          statuses,
+          search,
+          limit,
+          offset,
+        }),
+        repos.campaigns.countContactsWithMessages(campaignId, {
+          statuses,
+          search,
+        }),
+      ]);
+      const totalPages = Math.max(1, Math.ceil(contactsTotal / limit));
+      const hasMore = offset + contacts.length < contactsTotal;
+
+      return {
+        contacts,
+        contactsTotal,
+        limit,
+        offset,
+        page,
+        totalPages,
+        hasMore,
+      };
+    },
+
     async getCampaignDetails(
       campaignId: number,
-      options?: { limit?: number; offset?: number; search?: string },
+      options?: {
+        limit?: number;
+        offset?: number;
+        page?: number;
+        search?: string;
+        status?: string;
+      },
     ) {
       const campaign = await this.getCampaignById(campaignId);
       if (!campaign) return null;
-      const pageLimit = Math.min(500, Math.max(1, Number(options?.limit) || 200));
-      const pageOffset = Math.max(0, Number(options?.offset) || 0);
-      const [contacts, errors, replies, rawEvents] = await Promise.all([
+      const status = parseStatusFilter(options?.status, EMAIL_JOB_STATUSES, "contact");
+      const statuses = status ? [status] : undefined;
+      const search = options?.search?.trim() || undefined;
+      const hasFilters = Boolean(statuses || search);
+      const { limit: pageLimit, offset: pageOffset, page } = resolvePagination(
+        options,
+        50,
+        500,
+      );
+
+      const [contacts, filteredTotal, errors, replies, rawEvents] = await Promise.all([
         repos.campaigns.getContactsWithMessages(campaign.id, {
+          statuses,
+          search,
           limit: pageLimit,
           offset: pageOffset,
-          search: options?.search,
         }),
+        hasFilters
+          ? repos.campaigns.countContactsWithMessages(campaign.id, {
+              statuses,
+              search,
+            })
+          : Promise.resolve(campaign.stats.total_contacts),
         repos.campaigns.getContactsWithMessages(campaign.id, {
           statuses: ["FAILED", "BOUNCED"],
           limit: 200,
@@ -579,11 +720,18 @@ export function createCampaignService(
         contact_email: e.contact_email,
         contact_name: e.contact_name,
       }));
+      const totalPages = Math.max(1, Math.ceil(filteredTotal / pageLimit));
+      const hasMore = pageOffset + contacts.length < filteredTotal;
 
       return {
         campaign,
         contacts,
-        contactsTotal: campaign.stats.total_contacts,
+        contactsTotal: filteredTotal,
+        limit: pageLimit,
+        offset: pageOffset,
+        page,
+        totalPages,
+        hasMore,
         events,
         errors,
         replies,

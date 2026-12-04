@@ -1411,6 +1411,25 @@ thead input[type="checkbox"] {
   padding: 0.85rem 1.5rem;
   border-bottom: 1px solid var(--border-color);
 }
+.pagination-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.85rem 1.5rem;
+  border-top: 1px solid var(--border-color);
+}
+.pagination-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.pagination-page-label {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  padding: 0 0.35rem;
+}
 
 .modal-backdrop {
   position: fixed;

@@ -19,6 +19,8 @@ import {
 import { NotFoundError } from "../utils/errors.js";
 import type {
   CampaignContactDetailRow,
+  CampaignContactFilters,
+  CampaignListFilters,
   CampaignStats,
   ContactListRow,
   DueJobCandidate,
@@ -586,13 +588,66 @@ export function createPrismaRepositories(
     replies: 0,
   };
 
+  function buildCampaignWhere(
+    options?: Omit<CampaignListFilters, "limit" | "offset">,
+  ): Prisma.CampaignWhereInput | undefined {
+    const clauses: Prisma.CampaignWhereInput[] = [];
+    if (options?.status) {
+      clauses.push({ status: options.status });
+    }
+    const q = options?.search?.trim();
+    if (q) {
+      clauses.push({
+        OR: [
+          { name: { contains: q, mode: "insensitive" } },
+          { description: { contains: q, mode: "insensitive" } },
+        ],
+      });
+    }
+    return clauses.length > 0 ? { AND: clauses } : undefined;
+  }
+
+  function buildCampaignContactWhere(
+    campaignId: number,
+    options?: Omit<CampaignContactFilters, "limit" | "offset">,
+  ): Prisma.CampaignContactWhereInput {
+    const searchLower = options?.search?.trim().toLowerCase() || "";
+    return {
+      campaignId,
+      ...(options?.statuses?.length
+        ? { status: { in: options.statuses } }
+        : {}),
+      ...(searchLower
+        ? {
+            contact: {
+              OR: [
+                { name: { contains: searchLower, mode: "insensitive" } },
+                { email: { contains: searchLower, mode: "insensitive" } },
+                { company: { contains: searchLower, mode: "insensitive" } },
+                { role: { contains: searchLower, mode: "insensitive" } },
+              ],
+            },
+          }
+        : {}),
+    };
+  }
+
   const campaigns: ICampaignRepository = {
-    async findAll() {
+    async findAll(options) {
       const rows = await prisma.campaign.findMany({
+        where: buildCampaignWhere(options),
         select: CAMPAIGN_SCALAR_SELECT,
         orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+        ...(options?.limit !== undefined ? { take: options.limit } : {}),
+        ...(options?.offset !== undefined ? { skip: options.offset } : {}),
       });
       return hydrateCampaignRows(rows);
+    },
+
+    async count(options) {
+      return prisma.campaign.count({
+        where: buildCampaignWhere(options),
+      });
     },
 
     async findById(id) {
@@ -881,25 +936,8 @@ export function createPrismaRepositories(
     },
 
     async getContactsWithMessages(campaignId, options) {
-      const searchLower = options?.search?.trim().toLowerCase() || "";
       const rows = await prisma.campaignContact.findMany({
-        where: {
-          campaignId,
-          ...(options?.statuses?.length
-            ? { status: { in: options.statuses } }
-            : {}),
-          ...(searchLower
-            ? {
-                contact: {
-                  OR: [
-                    { name: { contains: searchLower, mode: "insensitive" } },
-                    { email: { contains: searchLower, mode: "insensitive" } },
-                    { company: { contains: searchLower, mode: "insensitive" } },
-                  ],
-                },
-              }
-            : {}),
-        },
+        where: buildCampaignContactWhere(campaignId, options),
         include: {
           contact: { select: CONTACT_SCALAR_SELECT },
           emailMessage: {
@@ -947,6 +985,12 @@ export function createPrismaRepositories(
           is_dry_run: em?.isDryRun ? 1 : 0,
           sent_from_email: em?.emailAccount?.email ?? null,
         };
+      });
+    },
+
+    async countContactsWithMessages(campaignId, options) {
+      return prisma.campaignContact.count({
+        where: buildCampaignContactWhere(campaignId, options),
       });
     },
 

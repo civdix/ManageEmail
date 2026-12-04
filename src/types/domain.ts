@@ -1,22 +1,28 @@
-export type CampaignStatus =
-  | "DRAFT"
-  | "SCHEDULED"
-  | "RUNNING"
-  | "PAUSED"
-  | "COMPLETED"
-  | "CANCELLED"
-  | "FAILED";
+export const CAMPAIGN_STATUSES = [
+  "DRAFT",
+  "SCHEDULED",
+  "RUNNING",
+  "PAUSED",
+  "COMPLETED",
+  "CANCELLED",
+  "FAILED",
+] as const;
 
-export type EmailJobStatus =
-  | "QUEUED"
-  | "SCHEDULED"
-  | "SENDING"
-  | "SENT"
-  | "FAILED"
-  | "BOUNCED"
-  | "OPENED"
-  | "REPLIED"
-  | "CANCELLED";
+export type CampaignStatus = (typeof CAMPAIGN_STATUSES)[number];
+
+export const EMAIL_JOB_STATUSES = [
+  "QUEUED",
+  "SCHEDULED",
+  "SENDING",
+  "SENT",
+  "FAILED",
+  "BOUNCED",
+  "OPENED",
+  "REPLIED",
+  "CANCELLED",
+] as const;
+
+export type EmailJobStatus = (typeof EMAIL_JOB_STATUSES)[number];
 
 export type AccountStatus =
   | "ACTIVE"

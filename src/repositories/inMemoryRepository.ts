@@ -19,6 +19,8 @@ import {
 import { NotFoundError } from "../utils/errors.js";
 import type {
   CampaignContactDetailRow,
+  CampaignContactFilters,
+  CampaignListFilters,
   CampaignStats,
   ContactListRow,
   DueJobCandidate,
@@ -412,9 +414,62 @@ export function createInMemoryRepositories(): IRepositoryBundle & {
     },
   };
 
+  function filterCampaigns(
+    options?: Omit<CampaignListFilters, "limit" | "offset">,
+  ): CampaignRecord[] {
+    const q = options?.search?.trim().toLowerCase() || "";
+    return Array.from(state.campaigns.values())
+      .filter((c) => {
+        if (options?.status && c.status !== options.status) return false;
+        if (
+          q &&
+          !c.name.toLowerCase().includes(q) &&
+          !c.description.toLowerCase().includes(q)
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime() || b.id - a.id);
+  }
+
+  function filterCampaignContacts(
+    campaignId: number,
+    options?: Omit<CampaignContactFilters, "limit" | "offset">,
+  ): CampaignContactRecord[] {
+    const searchLower = options?.search?.trim().toLowerCase() || "";
+    return Array.from(state.campaignContacts.values()).filter((cc) => {
+      if (cc.campaignId !== campaignId) return false;
+      if (options?.statuses?.length && !options.statuses.includes(cc.status)) {
+        return false;
+      }
+      if (searchLower) {
+        const c = state.contacts.get(cc.contactId);
+        if (
+          !c ||
+          (!c.name.toLowerCase().includes(searchLower) &&
+            !c.email.toLowerCase().includes(searchLower) &&
+            !c.company.toLowerCase().includes(searchLower) &&
+            !c.role.toLowerCase().includes(searchLower))
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }
+
   const campaigns: ICampaignRepository = {
-    async findAll() {
-      return Array.from(state.campaigns.values()).sort((a, b) => b.id - a.id);
+    async findAll(options) {
+      const rows = filterCampaigns(options);
+      const offset = Math.max(0, options?.offset ?? 0);
+      if (options?.limit !== undefined) {
+        return rows.slice(offset, offset + Math.max(0, options.limit));
+      }
+      return offset > 0 ? rows.slice(offset) : rows;
+    },
+    async count(options) {
+      return filterCampaigns(options).length;
     },
     async findById(id) {
       return state.campaigns.get(id) || null;
@@ -650,27 +705,8 @@ export function createInMemoryRepositories(): IRepositoryBundle & {
       return { added, blockedSkipped };
     },
     async getContactsWithMessages(campaignId, options) {
-      const searchLower = options?.search?.trim().toLowerCase() || "";
-      const rows = Array.from(state.campaignContacts.values())
-        .filter((cc) => {
-          if (cc.campaignId !== campaignId) return false;
-          if (options?.statuses?.length && !options.statuses.includes(cc.status)) {
-            return false;
-          }
-          if (searchLower) {
-            const c = state.contacts.get(cc.contactId);
-            if (
-              !c ||
-              (!c.name.toLowerCase().includes(searchLower) &&
-                !c.email.toLowerCase().includes(searchLower) &&
-                !c.company.toLowerCase().includes(searchLower))
-            ) {
-              return false;
-            }
-          }
-          return true;
-        })
-        .map((cc): CampaignContactDetailRow => {
+      const rows = filterCampaignContacts(campaignId, options).map(
+        (cc): CampaignContactDetailRow => {
           const contact = state.contacts.get(cc.contactId)!;
           const em = Array.from(state.messages.values()).find(
             (m) => m.campaignContactId === cc.id,
@@ -700,12 +736,16 @@ export function createInMemoryRepositories(): IRepositoryBundle & {
             is_dry_run: em?.isDryRun ? 1 : 0,
             sent_from_email: acc?.email ?? null,
           };
-        });
+        },
+      );
       const offset = Math.max(0, options?.offset ?? 0);
       if (options?.limit !== undefined) {
         return rows.slice(offset, offset + Math.max(0, options.limit));
       }
       return offset > 0 ? rows.slice(offset) : rows;
+    },
+    async countContactsWithMessages(campaignId, options) {
+      return filterCampaignContacts(campaignId, options).length;
     },
     async getContactIds(campaignId) {
       return Array.from(state.campaignContacts.values())

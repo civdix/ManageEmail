@@ -46,6 +46,7 @@ export function createCampaignsRouter(
     controller.immediateSend,
   );
 
+  router.get("/:id/contacts", controller.contacts);
   router.get("/:id/messages", controller.messages);
   router.get("/:id/events", controller.events);
   router.get("/:id/analytics", controller.analytics);

@@ -336,8 +336,37 @@
             <section class="outreach-section" id="campaigns-page" style="display: none;">
                 <div class="content-card">
                     <div class="table-header">
-                        <h2>Referral Campaigns</h2>
+                        <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+                            <h2>Referral Campaigns</h2>
+                            <span class="badge" id="campaigns-total-badge">0 total</span>
+                        </div>
                         <div class="table-actions">
+                            <div class="select-box">
+                                <i class="fa-solid fa-filter select-icon"></i>
+                                <select id="campaigns-status-filter" aria-label="Filter campaigns by status">
+                                    <option value="ALL">All Statuses</option>
+                                    <option value="DRAFT">Draft</option>
+                                    <option value="SCHEDULED">Scheduled</option>
+                                    <option value="RUNNING">Running</option>
+                                    <option value="PAUSED">Paused</option>
+                                    <option value="COMPLETED">Completed</option>
+                                    <option value="CANCELLED">Cancelled</option>
+                                    <option value="FAILED">Failed</option>
+                                </select>
+                            </div>
+                            <div class="search-box">
+                                <i class="fa-solid fa-magnifying-glass search-icon"></i>
+                                <input type="text" id="campaigns-search-input" placeholder="Search campaigns...">
+                            </div>
+                            <div class="select-box limit-select-box">
+                                <i class="fa-solid fa-list select-icon"></i>
+                                <select id="campaigns-limit-select" aria-label="Campaigns per page">
+                                    <option value="10">10 per page</option>
+                                    <option value="20" selected>20 per page</option>
+                                    <option value="50">50 per page</option>
+                                    <option value="100">100 per page</option>
+                                </select>
+                            </div>
                             <button id="create-campaign-btn" class="btn btn-primary" type="button">
                                 <i class="fa-solid fa-plus"></i><span>Create Campaign</span>
                             </button>
@@ -360,6 +389,7 @@
                             <tbody id="campaigns-tbody"></tbody>
                         </table>
                     </div>
+                    <div id="campaigns-pagination" class="pagination-bar" style="display: none;"></div>
                 </div>
             </section>
 
@@ -385,6 +415,41 @@
                         <button class="cd-tab-btn" data-cd-tab="cd-replies-panel">Replies</button>
                     </div>
                     <div id="cd-contacts-panel" class="cd-tab-panel active">
+                        <div class="assign-bar" style="flex-wrap: wrap; gap: 0.75rem;">
+                            <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+                                <span class="badge" id="cd-contacts-count-badge">0 total</span>
+                            </div>
+                            <div class="table-actions" style="flex-wrap: wrap;">
+                                <div class="select-box">
+                                    <i class="fa-solid fa-filter select-icon"></i>
+                                    <select id="cd-contacts-status-filter" aria-label="Filter campaign contacts by status">
+                                        <option value="ALL">All Statuses</option>
+                                        <option value="QUEUED">Queued</option>
+                                        <option value="SCHEDULED">Scheduled</option>
+                                        <option value="SENDING">Sending</option>
+                                        <option value="SENT">Sent</option>
+                                        <option value="OPENED">Opened</option>
+                                        <option value="REPLIED">Replied</option>
+                                        <option value="FAILED">Failed</option>
+                                        <option value="BOUNCED">Bounced</option>
+                                        <option value="CANCELLED">Cancelled</option>
+                                    </select>
+                                </div>
+                                <div class="search-box">
+                                    <i class="fa-solid fa-magnifying-glass search-icon"></i>
+                                    <input type="text" id="cd-contacts-search-input" placeholder="Search name, email, company...">
+                                </div>
+                                <div class="select-box limit-select-box">
+                                    <i class="fa-solid fa-list select-icon"></i>
+                                    <select id="cd-contacts-limit-select" aria-label="Campaign contacts per page">
+                                        <option value="25">25 per page</option>
+                                        <option value="50" selected>50 per page</option>
+                                        <option value="100">100 per page</option>
+                                        <option value="200">200 per page</option>
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
                         <div class="table-wrapper">
                             <table>
                                 <thead>
@@ -404,6 +469,7 @@
                                 <tbody id="cd-contacts-tbody"></tbody>
                             </table>
                         </div>
+                        <div id="cd-contacts-pagination" class="pagination-bar" style="display: none;"></div>
                     </div>
                     <div id="cd-assign-panel" class="cd-tab-panel">
                         <div class="assign-bar" style="flex-wrap: wrap; gap: 0.75rem;">
@@ -881,6 +947,6 @@
     </div>
 
     <script src="app.js?v=20261201"></script>
-    <script src="campaigns.js?v=20261201"></script>
+    <script src="campaigns.js?v=20261204"></script>
 </body>
 </html>

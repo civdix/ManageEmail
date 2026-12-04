@@ -415,7 +415,81 @@ describe("Security, .env.job Isolation & Supertest E2E Dry Run", () => {
       expect(pagedCampRes.status).toBe(200);
       expect(pagedCampRes.body.contacts).toHaveLength(1);
       expect(pagedCampRes.body.contactsTotal).toBe(3);
+      expect(pagedCampRes.body.totalPages).toBe(3);
+      expect(pagedCampRes.body.hasMore).toBe(true);
       expect(pagedCampRes.body.campaign.stats.total_contacts).toBe(3);
+
+      // 17. Status filter + pagination on GET /api/campaigns, GET /api/campaigns/:id, and GET /api/campaigns/:id/contacts
+      const draftCamp2 = await request(app)
+        .post("/api/campaigns")
+        .set("Cookie", cookie)
+        .send({ name: "Draft Alpha" });
+      expect(draftCamp2.status).toBe(201);
+
+      const campPage1 = await request(app)
+        .get("/api/campaigns?status=DRAFT&limit=1&page=1")
+        .set("Cookie", cookie);
+      expect(campPage1.status).toBe(200);
+      expect(campPage1.body.campaigns).toHaveLength(1);
+      expect(campPage1.body.filteredTotal).toBe(2);
+      expect(campPage1.body.total).toBe(3);
+      expect(campPage1.body.page).toBe(1);
+      expect(campPage1.body.totalPages).toBe(2);
+      expect(campPage1.body.hasMore).toBe(true);
+
+      const campPage2 = await request(app)
+        .get("/api/campaigns?status=DRAFT&limit=1&page=2")
+        .set("Cookie", cookie);
+      expect(campPage2.status).toBe(200);
+      expect(campPage2.body.campaigns).toHaveLength(1);
+      expect(campPage2.body.campaigns[0].id).not.toBe(campPage1.body.campaigns[0].id);
+      expect(campPage2.body.hasMore).toBe(false);
+
+      const campCompletedOnly = await request(app)
+        .get("/api/campaigns?status=COMPLETED")
+        .set("Cookie", cookie);
+      expect(campCompletedOnly.status).toBe(200);
+      expect(campCompletedOnly.body.filteredTotal).toBe(1);
+      expect(campCompletedOnly.body.campaigns[0].id).toBe(campId);
+
+      const campRunningOnly = await request(app)
+        .get("/api/campaigns?status=RUNNING")
+        .set("Cookie", cookie);
+      expect(campRunningOnly.status).toBe(200);
+      expect(campRunningOnly.body.filteredTotal).toBe(0);
+
+      const badCampStatus = await request(app)
+        .get("/api/campaigns?status=BOGUS")
+        .set("Cookie", cookie);
+      expect(badCampStatus.status).toBe(400);
+
+      const sentContactsPage1 = await request(app)
+        .get(`/api/campaigns/${campId}/contacts?status=SENT&limit=2&page=1`)
+        .set("Cookie", cookie);
+      expect(sentContactsPage1.status).toBe(200);
+      expect(sentContactsPage1.body.contacts).toHaveLength(2);
+      expect(sentContactsPage1.body.contactsTotal).toBe(3);
+      expect(sentContactsPage1.body.totalPages).toBe(2);
+      expect(sentContactsPage1.body.hasMore).toBe(true);
+
+      const sentContactsPage2 = await request(app)
+        .get(`/api/campaigns/${campId}/contacts?status=SENT&limit=2&page=2`)
+        .set("Cookie", cookie);
+      expect(sentContactsPage2.status).toBe(200);
+      expect(sentContactsPage2.body.contacts).toHaveLength(1);
+      expect(sentContactsPage2.body.hasMore).toBe(false);
+
+      const detailStatusFiltered = await request(app)
+        .get(`/api/campaigns/${campId}?status=QUEUED&limit=10`)
+        .set("Cookie", cookie);
+      expect(detailStatusFiltered.status).toBe(200);
+      expect(detailStatusFiltered.body.contacts).toHaveLength(0);
+      expect(detailStatusFiltered.body.contactsTotal).toBe(0);
+
+      const badContactStatus = await request(app)
+        .get(`/api/campaigns/${campId}/contacts?status=INVALID_STATUS`)
+        .set("Cookie", cookie);
+      expect(badContactStatus.status).toBe(400);
     } finally {
       if (prevEmailAccounts === undefined) delete process.env.EMAIL_ACCOUNTS;
       else process.env.EMAIL_ACCOUNTS = prevEmailAccounts;

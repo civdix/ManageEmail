@@ -4,6 +4,25 @@ import type { ReplyWorker } from "../workers/replyWorker.js";
 import type { SendWorker } from "../workers/sendWorker.js";
 import { NotFoundError, ValidationError } from "../utils/errors.js";
 
+function parseListQuery(query: Request["query"]) {
+  return {
+    status: query.status !== undefined ? String(query.status) : undefined,
+    search: query.search !== undefined ? String(query.search) : undefined,
+    limit:
+      query.limit !== undefined && query.limit !== ""
+        ? Number(query.limit)
+        : undefined,
+    offset:
+      query.offset !== undefined && query.offset !== ""
+        ? Number(query.offset)
+        : undefined,
+    page:
+      query.page !== undefined && query.page !== ""
+        ? Number(query.page)
+        : undefined,
+  };
+}
+
 export function createCampaignsController(
   campaignService: CampaignService,
   sendWorker?: SendWorker,
@@ -19,10 +38,12 @@ export function createCampaignsController(
       }
     },
 
-    async list(_req: Request, res: Response, next: NextFunction) {
+    async list(req: Request, res: Response, next: NextFunction) {
       try {
-        const campaigns = await campaignService.listCampaigns();
-        res.json({ success: true, campaigns });
+        const result = await campaignService.listCampaignsPaginated(
+          parseListQuery(req.query),
+        );
+        res.json({ success: true, ...result });
       } catch (err) {
         next(err);
       }
@@ -41,14 +62,22 @@ export function createCampaignsController(
       try {
         const details = await campaignService.getCampaignDetails(
           Number(req.params.id),
-          {
-            limit: req.query.limit ? Number(req.query.limit) : undefined,
-            offset: req.query.offset ? Number(req.query.offset) : undefined,
-            search: req.query.search ? String(req.query.search) : undefined,
-          },
+          parseListQuery(req.query),
         );
         if (!details) throw new NotFoundError("Campaign not found");
         res.json({ success: true, ...details });
+      } catch (err) {
+        next(err);
+      }
+    },
+
+    async contacts(req: Request, res: Response, next: NextFunction) {
+      try {
+        const result = await campaignService.getCampaignContacts(
+          Number(req.params.id),
+          parseListQuery(req.query),
+        );
+        res.json({ success: true, ...result });
       } catch (err) {
         next(err);
       }

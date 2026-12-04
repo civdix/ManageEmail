@@ -219,16 +219,106 @@
     }
   }
 
+  function debounce(fn, delayMs = 250) {
+    let timer = null;
+    return (...args) => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => fn(...args), delayMs);
+    };
+  }
+
+  function renderPaginationBar(
+    containerEl,
+    { page, totalPages, total, limit, shown, itemLabel, onPageChange },
+  ) {
+    if (!containerEl) return;
+    if (!total || total <= 0) {
+      containerEl.style.display = "none";
+      containerEl.innerHTML = "";
+      return;
+    }
+    const startIdx = (page - 1) * limit + 1;
+    const endIdx = Math.min(total, startIdx + Math.max(0, shown - 1));
+    containerEl.style.display = "flex";
+    containerEl.innerHTML = `
+      <span class="muted-note">Showing ${startIdx.toLocaleString()}–${endIdx.toLocaleString()} of ${Number(total).toLocaleString()} ${esc(itemLabel)}</span>
+      <div class="pagination-controls">
+        <button type="button" class="btn btn-secondary btn-xs pg-prev" ${page <= 1 ? "disabled" : ""}>Previous</button>
+        <span class="pagination-page-label">Page ${page} of ${totalPages}</span>
+        <button type="button" class="btn btn-secondary btn-xs pg-next" ${page >= totalPages ? "disabled" : ""}>Next</button>
+      </div>
+    `;
+    containerEl.querySelector(".pg-prev")?.addEventListener("click", () => {
+      if (page > 1) onPageChange(page - 1);
+    });
+    containerEl.querySelector(".pg-next")?.addEventListener("click", () => {
+      if (page < totalPages) onPageChange(page + 1);
+    });
+  }
+
   // Campaigns List
+  const campaignsListState = {
+    status: "ALL",
+    search: "",
+    page: 1,
+    limit: 20,
+  };
+
   async function loadCampaigns() {
     const tbody = document.getElementById("campaigns-tbody");
+    const totalBadge = document.getElementById("campaigns-total-badge");
+    const paginationEl = document.getElementById("campaigns-pagination");
     if (!tbody) return;
     try {
-      const data = await apiJson("/api/campaigns");
+      const params = new URLSearchParams({
+        page: String(campaignsListState.page),
+        limit: String(campaignsListState.limit),
+      });
+      if (campaignsListState.status && campaignsListState.status !== "ALL") {
+        params.set("status", campaignsListState.status);
+      }
+      if (campaignsListState.search.trim()) {
+        params.set("search", campaignsListState.search.trim());
+      }
+
+      const data = await apiJson(`/api/campaigns?${params.toString()}`);
+      const totalPages = Number(data.totalPages || 1);
+      if (campaignsListState.page > totalPages) {
+        campaignsListState.page = totalPages;
+        return loadCampaigns();
+      }
+      const total = Number(data.total ?? data.campaigns?.length ?? 0);
+      const filteredTotal = Number(
+        data.filteredTotal ?? data.campaigns?.length ?? 0,
+      );
+      const isFiltered =
+        (campaignsListState.status && campaignsListState.status !== "ALL") ||
+        Boolean(campaignsListState.search.trim());
+
+      if (totalBadge) {
+        totalBadge.textContent = isFiltered
+          ? `${filteredTotal.toLocaleString()} matching / ${total.toLocaleString()} total`
+          : `${total.toLocaleString()} total`;
+      }
+
       if (!data.campaigns || data.campaigns.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="8" class="text-center"><div class="empty-state"><i class="fa-solid fa-paper-plane"></i><p>No campaigns created yet.</p></div></td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="8" class="text-center"><div class="empty-state"><i class="fa-solid fa-paper-plane"></i><p>${
+          isFiltered
+            ? "No campaigns match the current filter."
+            : "No campaigns created yet."
+        }</p></div></td></tr>`;
+        renderPaginationBar(paginationEl, {
+          page: 1,
+          totalPages: 1,
+          total: 0,
+          limit: campaignsListState.limit,
+          shown: 0,
+          itemLabel: "campaigns",
+          onPageChange: () => {},
+        });
         return;
       }
+
       tbody.innerHTML = data.campaigns
         .map((c) => {
           const accNames =
@@ -279,6 +369,19 @@
           `;
         })
         .join("");
+
+      renderPaginationBar(paginationEl, {
+        page: Number(data.page || campaignsListState.page),
+        totalPages,
+        total: filteredTotal,
+        limit: Number(data.limit || campaignsListState.limit),
+        shown: data.campaigns.length,
+        itemLabel: "campaigns",
+        onPageChange: (nextPage) => {
+          campaignsListState.page = nextPage;
+          loadCampaigns();
+        },
+      });
 
       tbody
         .querySelectorAll(".c-detail")
@@ -346,6 +449,29 @@
       tbody.innerHTML = `<tr><td colspan="8" class="text-center error-text">${esc(err.message)}</td></tr>`;
     }
   }
+
+  document
+    .getElementById("campaigns-status-filter")
+    ?.addEventListener("change", (e) => {
+      campaignsListState.status = e.target.value || "ALL";
+      campaignsListState.page = 1;
+      loadCampaigns();
+    });
+  document
+    .getElementById("campaigns-limit-select")
+    ?.addEventListener("change", (e) => {
+      campaignsListState.limit = Number(e.target.value) || 20;
+      campaignsListState.page = 1;
+      loadCampaigns();
+    });
+  document.getElementById("campaigns-search-input")?.addEventListener(
+    "input",
+    debounce((e) => {
+      campaignsListState.search = e.target.value || "";
+      campaignsListState.page = 1;
+      loadCampaigns();
+    }, 250),
+  );
 
   function populateDomainSelect(selectEl, domains, totalContacts, selectedDomain) {
     if (!selectEl) return;
@@ -501,8 +627,198 @@
   }
 
   // Campaign Detail Page
+  const cdContactsState = {
+    campaignId: null,
+    status: "ALL",
+    search: "",
+    page: 1,
+    limit: 50,
+    unsentTotalCount: 0,
+    overallTotalCount: 0,
+  };
+
+  function resetCdContactsFilters(campaignId) {
+    cdContactsState.campaignId = campaignId;
+    cdContactsState.status = "ALL";
+    cdContactsState.search = "";
+    cdContactsState.page = 1;
+    const statusSel = document.getElementById("cd-contacts-status-filter");
+    if (statusSel) statusSel.value = "ALL";
+    const searchInput = document.getElementById("cd-contacts-search-input");
+    if (searchInput) searchInput.value = "";
+    const limitSel = document.getElementById("cd-contacts-limit-select");
+    cdContactsState.limit = Number(limitSel?.value) || 50;
+  }
+
+  function buildCdContactsQueryParams() {
+    const params = new URLSearchParams({
+      page: String(cdContactsState.page),
+      limit: String(cdContactsState.limit),
+    });
+    if (cdContactsState.status && cdContactsState.status !== "ALL") {
+      params.set("status", cdContactsState.status);
+    }
+    if (cdContactsState.search.trim()) {
+      params.set("search", cdContactsState.search.trim());
+    }
+    return params;
+  }
+
+  function updateImmediateSendLabel() {
+    const immBtn = document.getElementById("cd-immediate-send-btn");
+    if (!immBtn) return;
+    const checkedCount = document.querySelectorAll(".cd-contact-cb:checked").length;
+    const span = immBtn.querySelector("span");
+    if (span) {
+      span.textContent =
+        checkedCount > 0
+          ? `Immediate Send (${checkedCount} selected)`
+          : `Immediate Send All Unsent (${cdContactsState.unsentTotalCount.toLocaleString()})`;
+    }
+  }
+
+  function renderCampaignContactsSection(campaignId, contacts, meta) {
+    const badgeEl = document.getElementById("cd-contacts-count-badge");
+    const paginationEl = document.getElementById("cd-contacts-pagination");
+    const selectAllContactsCb = document.getElementById("cd-contacts-select-all");
+    const contactsBody = document.getElementById("cd-contacts-tbody");
+    if (!contactsBody) return;
+
+    const filteredTotal = Number(meta.contactsTotal ?? contacts.length);
+    const overallTotal = Number(cdContactsState.overallTotalCount ?? filteredTotal);
+    const page = Number(meta.page || cdContactsState.page);
+    const totalPages = Number(meta.totalPages || 1);
+    const limit = Number(meta.limit || cdContactsState.limit);
+    const isFiltered =
+      (cdContactsState.status && cdContactsState.status !== "ALL") ||
+      Boolean(cdContactsState.search.trim());
+
+    if (badgeEl) {
+      badgeEl.textContent = isFiltered
+        ? `${filteredTotal.toLocaleString()} matching / ${overallTotal.toLocaleString()} total`
+        : `${overallTotal.toLocaleString()} total`;
+    }
+
+    if (selectAllContactsCb) {
+      selectAllContactsCb.checked = false;
+      selectAllContactsCb.onchange = (e) => {
+        document.querySelectorAll(".cd-contact-cb").forEach((cb) => {
+          cb.checked = e.target.checked;
+        });
+        updateImmediateSendLabel();
+      };
+    }
+
+    const contactRowsHtml = contacts
+      .map((row) => {
+        const canSend = ["QUEUED", "SCHEDULED", "FAILED"].includes(
+          row.campaign_status,
+        );
+        return `
+        <tr>
+          <td>${
+            canSend
+              ? `<input type="checkbox" class="cd-contact-cb" value="${row.id}" aria-label="Select ${esc(row.email)}">`
+              : `<input type="checkbox" disabled title="Already sent or terminal (${esc(row.campaign_status)})">`
+          }</td>
+          <td>${esc(row.name)}</td>
+          <td>${esc(row.email)}</td>
+          <td>${esc(row.company)}</td>
+          <td><span class="status-pill status-${esc((row.campaign_status || "queued").toLowerCase())}">${esc(row.campaign_status)}</span></td>
+          <td>${fmtDate(row.scheduled_at)}</td>
+          <td>${fmtDate(row.sent_at)}</td>
+          <td>${row.opened_at ? `${fmtDate(row.opened_at)} (${row.open_count || 1})` : "—"}</td>
+          <td>${fmtDate(row.replied_at)}</td>
+          <td class="btn-row">
+            <button class="btn btn-secondary btn-xs cd-preview-contact" data-contact-id="${row.id}">Preview</button>
+            ${
+              ["QUEUED", "SCHEDULED"].includes(row.campaign_status)
+                ? `<button class="btn btn-danger btn-xs cd-cancel-contact" data-contact-id="${row.id}">Cancel</button>`
+                : ""
+            }
+            <button class="btn btn-danger btn-xs cd-block-contact" data-email="${esc(row.email)}">Block</button>
+          </td>
+        </tr>
+      `;
+      })
+      .join("");
+
+    contactsBody.innerHTML =
+      contacts.length === 0
+        ? `<tr><td colspan="10" class="text-center">${
+            isFiltered
+              ? "No campaign contacts match the current status/search filter."
+              : 'No contacts assigned yet. Use "Add Contacts" tab.'
+          }</td></tr>`
+        : contactRowsHtml;
+
+    renderPaginationBar(paginationEl, {
+      page,
+      totalPages,
+      total: filteredTotal,
+      limit,
+      shown: contacts.length,
+      itemLabel: "contacts",
+      onPageChange: (nextPage) => {
+        cdContactsState.page = nextPage;
+        loadCampaignDetailContacts();
+      },
+    });
+
+    contactsBody.querySelectorAll(".cd-contact-cb").forEach((cb) => {
+      cb.addEventListener("change", updateImmediateSendLabel);
+    });
+    updateImmediateSendLabel();
+
+    contactsBody.querySelectorAll(".cd-preview-contact").forEach((btn) => {
+      btn.addEventListener("click", () =>
+        showRenderedPreviewModal(campaignId, Number(btn.dataset.contactId)),
+      );
+    });
+    contactsBody.querySelectorAll(".cd-cancel-contact").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!window.confirm("Cancel sending to this contact?")) return;
+        await apiJson(
+          `/api/campaigns/${campaignId}/contacts/${btn.dataset.contactId}/cancel`,
+          { method: "POST" },
+        );
+        loadCampaignDetail(campaignId);
+      });
+    });
+    contactsBody.querySelectorAll(".cd-block-contact").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        blockEmailAddress(btn.dataset.email, "Blocked from campaign", () =>
+          loadCampaignDetail(campaignId),
+        );
+      });
+    });
+  }
+
+  async function loadCampaignDetailContacts() {
+    const campaignId = cdContactsState.campaignId || currentCampaignDetailId;
+    if (!campaignId) return;
+    const contactsBody = document.getElementById("cd-contacts-tbody");
+    try {
+      const params = buildCdContactsQueryParams();
+      const data = await apiJson(
+        `/api/campaigns/${campaignId}/contacts?${params.toString()}`,
+      );
+      const totalPages = Number(data.totalPages || 1);
+      if (cdContactsState.page > totalPages) {
+        cdContactsState.page = totalPages;
+        return loadCampaignDetailContacts();
+      }
+      renderCampaignContactsSection(campaignId, data.contacts || [], data);
+    } catch (err) {
+      if (contactsBody) {
+        contactsBody.innerHTML = `<tr><td colspan="10" class="text-center error-text">${esc(err.message)}</td></tr>`;
+      }
+    }
+  }
+
   async function openCampaignDetail(campaignId) {
     currentCampaignDetailId = campaignId;
+    resetCdContactsFilters(campaignId);
     if (window.mailplotNavigate) {
       window.mailplotNavigate("campaign-detail", campaignId);
     }
@@ -510,8 +826,12 @@
 
   async function loadCampaignDetail(campaignId) {
     if (!campaignId) return;
+    if (cdContactsState.campaignId !== campaignId) {
+      resetCdContactsFilters(campaignId);
+    }
     try {
-      const data = await apiJson(`/api/campaigns/${campaignId}`);
+      const params = buildCdContactsQueryParams();
+      const data = await apiJson(`/api/campaigns/${campaignId}?${params.toString()}`);
       const c = data.campaign;
       const s = c.stats;
       document.getElementById("cd-title").textContent = c.name;
@@ -522,6 +842,8 @@
       const actionsEl = document.getElementById("cd-actions");
       const unsentTotalCount =
         Number(s.queued || 0) + Number(s.scheduled || 0) + Number(s.failed || 0);
+      cdContactsState.unsentTotalCount = unsentTotalCount;
+      cdContactsState.overallTotalCount = Number(s.total_contacts || 0);
       const btns = [];
       if (["DRAFT", "SCHEDULED"].includes(c.status)) {
         btns.push(`<button class="btn btn-primary" id="cd-start-btn">Start</button>`);
@@ -542,19 +864,6 @@
       }
       btns.push(`<button class="btn btn-secondary" id="cd-sync-replies-btn">Sync Replies</button>`);
       actionsEl.innerHTML = btns.join("");
-
-      const updateImmediateSendLabel = () => {
-        const immBtn = document.getElementById("cd-immediate-send-btn");
-        if (!immBtn) return;
-        const checkedCount = document.querySelectorAll(".cd-contact-cb:checked").length;
-        const span = immBtn.querySelector("span");
-        if (span) {
-          span.textContent =
-            checkedCount > 0
-              ? `Immediate Send (${checkedCount} selected)`
-              : `Immediate Send All Unsent (${unsentTotalCount.toLocaleString()})`;
-        }
-      };
 
       document
         .getElementById("cd-immediate-send-btn")
@@ -695,86 +1004,12 @@
         });
 
       // Contacts tab
-      const selectAllContactsCb = document.getElementById("cd-contacts-select-all");
-      if (selectAllContactsCb) {
-        selectAllContactsCb.checked = false;
-        selectAllContactsCb.onchange = (e) => {
-          document.querySelectorAll(".cd-contact-cb").forEach((cb) => {
-            cb.checked = e.target.checked;
-          });
-          updateImmediateSendLabel();
-        };
+      const totalContactPages = Number(data.totalPages || 1);
+      if (cdContactsState.page > totalContactPages) {
+        cdContactsState.page = totalContactPages;
+        return loadCampaignDetail(campaignId);
       }
-      const contactsBody = document.getElementById("cd-contacts-tbody");
-      const contactRowsHtml = data.contacts
-        .map((row) => {
-          const canSend = ["QUEUED", "SCHEDULED", "FAILED"].includes(
-            row.campaign_status,
-          );
-          return `
-          <tr>
-            <td>${
-              canSend
-                ? `<input type="checkbox" class="cd-contact-cb" value="${row.id}" aria-label="Select ${esc(row.email)}">`
-                : `<input type="checkbox" disabled title="Already sent or terminal (${esc(row.campaign_status)})">`
-            }</td>
-            <td>${esc(row.name)}</td>
-            <td>${esc(row.email)}</td>
-            <td>${esc(row.company)}</td>
-            <td><span class="status-pill status-${esc((row.campaign_status || "queued").toLowerCase())}">${esc(row.campaign_status)}</span></td>
-            <td>${fmtDate(row.scheduled_at)}</td>
-            <td>${fmtDate(row.sent_at)}</td>
-            <td>${row.opened_at ? `${fmtDate(row.opened_at)} (${row.open_count || 1})` : "—"}</td>
-            <td>${fmtDate(row.replied_at)}</td>
-            <td class="btn-row">
-              <button class="btn btn-secondary btn-xs cd-preview-contact" data-contact-id="${row.id}">Preview</button>
-              ${
-                ["QUEUED", "SCHEDULED"].includes(row.campaign_status)
-                  ? `<button class="btn btn-danger btn-xs cd-cancel-contact" data-contact-id="${row.id}">Cancel</button>`
-                  : ""
-              }
-              <button class="btn btn-danger btn-xs cd-block-contact" data-email="${esc(row.email)}">Block</button>
-            </td>
-          </tr>
-        `;
-        })
-        .join("");
-      const overflowRow =
-        s.total_contacts > data.contacts.length
-          ? `<tr><td colspan="10" class="text-center muted-note">Showing first ${data.contacts.length} of ${Number(s.total_contacts).toLocaleString()} campaign contacts.</td></tr>`
-          : "";
-      contactsBody.innerHTML =
-        data.contacts.length === 0
-          ? `<tr><td colspan="10" class="text-center">No contacts assigned yet. Use "Add Contacts" tab.</td></tr>`
-          : contactRowsHtml + overflowRow;
-
-      contactsBody.querySelectorAll(".cd-contact-cb").forEach((cb) => {
-        cb.addEventListener("change", updateImmediateSendLabel);
-      });
-      updateImmediateSendLabel();
-
-      contactsBody.querySelectorAll(".cd-preview-contact").forEach((btn) => {
-        btn.addEventListener("click", () =>
-          showRenderedPreviewModal(c.id, Number(btn.dataset.contactId)),
-        );
-      });
-      contactsBody.querySelectorAll(".cd-cancel-contact").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          if (!window.confirm("Cancel sending to this contact?")) return;
-          await apiJson(
-            `/api/campaigns/${c.id}/contacts/${btn.dataset.contactId}/cancel`,
-            { method: "POST" },
-          );
-          loadCampaignDetail(c.id);
-        });
-      });
-      contactsBody.querySelectorAll(".cd-block-contact").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          blockEmailAddress(btn.dataset.email, "Blocked from campaign", () =>
-            loadCampaignDetail(c.id),
-          );
-        });
-      });
+      renderCampaignContactsSection(c.id, data.contacts || [], data);
 
       // Events tab
       document.getElementById("cd-events-tbody").innerHTML =
@@ -838,6 +1073,29 @@
   document.getElementById("back-to-campaigns-btn")?.addEventListener("click", () => {
     window.mailplotNavigate("campaigns");
   });
+
+  document
+    .getElementById("cd-contacts-status-filter")
+    ?.addEventListener("change", (e) => {
+      cdContactsState.status = e.target.value || "ALL";
+      cdContactsState.page = 1;
+      loadCampaignDetailContacts();
+    });
+  document
+    .getElementById("cd-contacts-limit-select")
+    ?.addEventListener("change", (e) => {
+      cdContactsState.limit = Number(e.target.value) || 50;
+      cdContactsState.page = 1;
+      loadCampaignDetailContacts();
+    });
+  document.getElementById("cd-contacts-search-input")?.addEventListener(
+    "input",
+    debounce((e) => {
+      cdContactsState.search = e.target.value || "";
+      cdContactsState.page = 1;
+      loadCampaignDetailContacts();
+    }, 250),
+  );
 
   document.querySelectorAll(".cd-tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {

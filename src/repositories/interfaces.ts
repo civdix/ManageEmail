@@ -186,8 +186,23 @@ export interface IAccountRepository {
   remove(id: number): Promise<void>;
 }
 
+export interface CampaignListFilters {
+  status?: CampaignStatus;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface CampaignContactFilters {
+  statuses?: EmailJobStatus[];
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
 export interface ICampaignRepository {
-  findAll(): Promise<CampaignRecord[]>;
+  findAll(options?: CampaignListFilters): Promise<CampaignRecord[]>;
+  count(options?: Omit<CampaignListFilters, "limit" | "offset">): Promise<number>;
   findById(id: number): Promise<CampaignRecord | null>;
   findRunningIds(): Promise<number[]>;
   create(input: {
@@ -244,13 +259,12 @@ export interface ICampaignRepository {
   ): Promise<{ added: number; blockedSkipped: number }>;
   getContactsWithMessages(
     campaignId: number,
-    options?: {
-      statuses?: EmailJobStatus[];
-      search?: string;
-      limit?: number;
-      offset?: number;
-    },
+    options?: CampaignContactFilters,
   ): Promise<CampaignContactDetailRow[]>;
+  countContactsWithMessages(
+    campaignId: number,
+    options?: Omit<CampaignContactFilters, "limit" | "offset">,
+  ): Promise<number>;
   getContactIds(campaignId: number): Promise<number[]>;
   getEvents(
     campaignId: number,
