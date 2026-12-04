@@ -28,18 +28,32 @@ export function isValidTimeZone(timeZone: string): boolean {
   }
 }
 
+const ZONED_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
+
+function getZonedFormatter(timeZone: string): Intl.DateTimeFormat {
+  let fmt = ZONED_FORMATTER_CACHE.get(timeZone);
+  if (!fmt) {
+    if (ZONED_FORMATTER_CACHE.size >= 100) {
+      ZONED_FORMATTER_CACHE.clear();
+    }
+    fmt = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      weekday: "short",
+      hour12: false,
+    });
+    ZONED_FORMATTER_CACHE.set(timeZone, fmt);
+  }
+  return fmt;
+}
+
 export function getZonedParts(date: Date, timeZone: string) {
-  const formatter = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    weekday: "short",
-    hour12: false,
-  });
+  const formatter = getZonedFormatter(timeZone);
   const parts: Record<string, string> = {};
   for (const part of formatter.formatToParts(date)) {
     if (part.type !== "literal") {
@@ -217,48 +231,71 @@ function computeSendSlotsInternal(input: {
   const slots: Array<{ contactId: number; scheduledAt: Date; dateKey: string }> =
     [];
 
-  const advanceToNextEligibleWindow = (fromDate: Date) => {
-    let probe = new Date(fromDate.getTime());
-    for (let safety = 0; safety < 1500; safety += 1) {
-      const p = getZonedParts(probe, timeZone);
-      const winStart = zonedDateTimeToUtc(
-        p.year,
-        p.month,
-        p.day,
-        startHm.hour,
-        startHm.minute,
-        0,
-        timeZone,
-      );
-      const winEnd = zonedDateTimeToUtc(
-        p.year,
-        p.month,
-        p.day,
-        endHm.hour,
-        endHm.minute,
-        0,
-        timeZone,
-      );
-      const usedToday = countsByDate.get(p.dateKey) || 0;
+  let cachedDay: {
+    dateKey: string;
+    weekday: number;
+    winStartMs: number;
+    winEndMs: number;
+    nextDayProbeMs: number;
+  } | null = null;
 
-      if (allowedDays.has(p.weekday) && usedToday < dailyLimit) {
-        const candidate =
-          probe.getTime() < winStart.getTime() ? winStart : probe;
-        if (candidate.getTime() <= winEnd.getTime()) {
-          return { slot: candidate, dateKey: p.dateKey };
+  const getDayWindow = (probe: Date) => {
+    const p = getZonedParts(probe, timeZone);
+    if (cachedDay && cachedDay.dateKey === p.dateKey) {
+      return cachedDay;
+    }
+    const winStartMs = zonedDateTimeToUtc(
+      p.year,
+      p.month,
+      p.day,
+      startHm.hour,
+      startHm.minute,
+      0,
+      timeZone,
+    ).getTime();
+    const winEndMs = zonedDateTimeToUtc(
+      p.year,
+      p.month,
+      p.day,
+      endHm.hour,
+      endHm.minute,
+      0,
+      timeZone,
+    ).getTime();
+    const nextDay = addDaysToYmd(p.year, p.month, p.day, 1);
+    const nextDayProbeMs = zonedDateTimeToUtc(
+      nextDay.year,
+      nextDay.month,
+      nextDay.day,
+      startHm.hour,
+      startHm.minute,
+      0,
+      timeZone,
+    ).getTime();
+    cachedDay = {
+      dateKey: p.dateKey,
+      weekday: p.weekday,
+      winStartMs,
+      winEndMs,
+      nextDayProbeMs,
+    };
+    return cachedDay;
+  };
+
+  const advanceToNextEligibleWindow = (fromDate: Date) => {
+    let probeMs = fromDate.getTime();
+    for (let safety = 0; safety < 1500; safety += 1) {
+      const day = getDayWindow(new Date(probeMs));
+      const usedToday = countsByDate.get(day.dateKey) || 0;
+
+      if (allowedDays.has(day.weekday) && usedToday < dailyLimit) {
+        const candidateMs = probeMs < day.winStartMs ? day.winStartMs : probeMs;
+        if (candidateMs <= day.winEndMs) {
+          return { slot: new Date(candidateMs), dateKey: day.dateKey };
         }
       }
 
-      const nextDay = addDaysToYmd(p.year, p.month, p.day, 1);
-      probe = zonedDateTimeToUtc(
-        nextDay.year,
-        nextDay.month,
-        nextDay.day,
-        startHm.hour,
-        startHm.minute,
-        0,
-        timeZone,
-      );
+      probeMs = day.nextDayProbeMs;
     }
     throw new ValidationError(
       "Could not find an eligible sending window within 1500 days",
@@ -346,7 +383,7 @@ export function createSchedulerService(
         ? await blocklistRepo.listBlockedEmails()
         : new Set<string>();
 
-      const countsByDate = new Map(options.countsByDate || []);
+      const countsByDate = options.countsByDate || new Map<string, number>();
       if (!options.countsByDate) {
         const existingTimestamps =
           await campaignRepo.getScheduledOrSentTimestamps(campaign.id);

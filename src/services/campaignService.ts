@@ -138,7 +138,7 @@ export function createCampaignService(
 
           const nextPass = await schedulerService.scheduleCampaign(campaignId, {
             now: initialState.now,
-            batchSize: 250,
+            batchSize: 200,
             maxBatches: 1,
             afterId,
             initialCursorTime: cursorTime,
@@ -146,11 +146,8 @@ export function createCampaignService(
           });
           afterId = nextPass.nextAfterId;
           cursorTime = nextPass.nextCursorTime;
-          for (const [k, v] of nextPass.countsByDate.entries()) {
-            countsByDate.set(k, v);
-          }
           if (!nextPass.hasMore) break;
-          await new Promise((resolve) => setTimeout(resolve, 50));
+          await new Promise((resolve) => setTimeout(resolve, 150));
         }
       } catch (err) {
         logger?.error("campaigns", "Background campaign scheduling failed", {

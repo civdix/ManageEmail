@@ -854,7 +854,7 @@ export function createPrismaRepositories(
     async getFirstContact(campaignId) {
       const cc = await prisma.campaignContact.findFirst({
         where: { campaignId },
-        include: { contact: true },
+        include: { contact: { select: CONTACT_SCALAR_SELECT } },
         orderBy: { id: "asc" },
       });
       return cc ? mapContact(cc.contact) : null;
@@ -867,7 +867,7 @@ export function createPrismaRepositories(
           status: { in: ["QUEUED", "SCHEDULED"] },
           ...(options?.afterId ? { id: { gt: options.afterId } } : {}),
         },
-        include: { contact: true },
+        include: { contact: { select: CONTACT_SCALAR_SELECT } },
         orderBy: { id: "asc" },
         ...(options?.limit !== undefined ? { take: options.limit } : {}),
       });
@@ -1172,6 +1172,7 @@ export function createPrismaRepositories(
       const rows = await prisma.emailMessage.findMany({
         where: { campaignId },
         orderBy: [{ scheduledAt: "asc" }, { id: "asc" }],
+        take: 500,
       });
       return rows.map(mapMessage);
     },
@@ -1201,7 +1202,7 @@ export function createPrismaRepositories(
           campaignContact: { status: "SCHEDULED" },
         },
         include: {
-          contact: true,
+          contact: { select: CONTACT_SCALAR_SELECT },
           campaign: { select: CAMPAIGN_SCALAR_SELECT },
           campaignContact: true,
         },
@@ -1236,14 +1237,47 @@ export function createPrismaRepositories(
             status: { in: ["ACTIVE", "PAUSED", "RATE_LIMITED"] },
           },
         },
-        include: { emailAccount: true },
+        select: {
+          id: true,
+          campaignId: true,
+          contactId: true,
+          campaignContactId: true,
+          emailAccountId: true,
+          sendKey: true,
+          trackingId: true,
+          providerMessageId: true,
+          providerThreadId: true,
+          rfcMessageId: true,
+          recipient: true,
+          status: true,
+          attemptCount: true,
+          nextRetryAt: true,
+          lockAcquiredAt: true,
+          isDryRun: true,
+          scheduledAt: true,
+          sentAt: true,
+          deliveredAt: true,
+          openedAt: true,
+          lastOpenedAt: true,
+          openCount: true,
+          repliedAt: true,
+          replySnippet: true,
+          replyMessageId: true,
+          bouncedAt: true,
+          errorMessage: true,
+          createdAt: true,
+          updatedAt: true,
+          emailAccount: {
+            select: { email: true, status: true },
+          },
+        },
         orderBy: { sentAt: "desc" },
         take: limit,
       });
       return rows
         .filter((r) => Boolean(r.providerThreadId && r.emailAccount))
         .map((r) => ({
-          message: mapMessage(r),
+          message: mapMessage({ ...r, subject: "", body: "" }),
           accountEmail: r.emailAccount!.email,
           accountStatus: r.emailAccount!.status as AccountStatus,
         }));
